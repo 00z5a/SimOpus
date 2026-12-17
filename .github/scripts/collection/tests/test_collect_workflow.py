@@ -26,9 +26,6 @@ INPUTS = {
     "image": "--image",
     "site": "--site",
     "routes": "--routes",
-    "node": "--node",
-    "partition": "--partition",
-    "reservation": "--reservation",
     "cpus": "--cpus",
     "mem": "--mem",
     "minutes": "--minutes",
@@ -186,6 +183,12 @@ def test_collect_workflow_takes_the_same_inputs_from_callers_and_the_form():
             f"SIMOPUS_COLLECTION_IN_{key.upper()}: ${{{{ inputs.{key} }}}}"
             in JOBS["submit"]["steps"]
         )
+
+
+def test_private_placement_stays_out_of_workflow_inputs_and_step_environments():
+    for key in ("node", "partition", "reservation"):
+        assert f"      {key}:" not in HEADER
+        assert f"SIMOPUS_COLLECTION_IN_{key.upper()}" not in BODY
 
 
 def test_collect_workflow_keeps_values_out_of_scripts_and_pins_actions():

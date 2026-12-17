@@ -119,7 +119,9 @@ attempt workspace and the devices assigned to the measurement.
 
 `collect.yml` submits, waits, fetches and confirms the uploaded artifact.
 `collect-cancel.yml` cancels a request or its named task and attempt. Both
-invoke the installed client. Assign dedicated runners the `collect-short`
+invoke the installed client. GitHub logs step environments, so use site aliases
+and keep node, partition and reservation choices in the site settings or
+the operator CLI. Treat all workflow inputs as public. Assign dedicated runners the `collect-short`
 or `collect-wait` label and restrict which jobs may use them.
 
 | Variable | Purpose |

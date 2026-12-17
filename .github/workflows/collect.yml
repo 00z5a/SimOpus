@@ -44,15 +44,6 @@ on:
       routes:
         description: JSON object mapping task names to sites
         type: string
-      node:
-        description: Node the site jobs must run on
-        type: string
-      partition:
-        description: Scheduler partition
-        type: string
-      reservation:
-        description: Scheduler reservation
-        type: string
       cpus:
         description: CPUs for each site job
         type: string
@@ -102,15 +93,6 @@ on:
         type: string
       routes:
         description: JSON object mapping task names to sites
-        type: string
-      node:
-        description: Node the site jobs must run on
-        type: string
-      partition:
-        description: Scheduler partition
-        type: string
-      reservation:
-        description: Scheduler reservation
         type: string
       cpus:
         description: CPUs for each site job
@@ -214,9 +196,6 @@ jobs:
           SIMOPUS_COLLECTION_IN_IMAGE: ${{ inputs.image }}
           SIMOPUS_COLLECTION_IN_SITE: ${{ inputs.site }}
           SIMOPUS_COLLECTION_IN_ROUTES: ${{ inputs.routes }}
-          SIMOPUS_COLLECTION_IN_NODE: ${{ inputs.node }}
-          SIMOPUS_COLLECTION_IN_PARTITION: ${{ inputs.partition }}
-          SIMOPUS_COLLECTION_IN_RESERVATION: ${{ inputs.reservation }}
           SIMOPUS_COLLECTION_IN_CPUS: ${{ inputs.cpus }}
           SIMOPUS_COLLECTION_IN_MEM: ${{ inputs.mem }}
           SIMOPUS_COLLECTION_IN_MINUTES: ${{ inputs.minutes }}
@@ -254,9 +233,6 @@ jobs:
           add --image "$SIMOPUS_COLLECTION_IN_IMAGE"
           add --site "$SIMOPUS_COLLECTION_IN_SITE"
           add --routes "$SIMOPUS_COLLECTION_IN_ROUTES"
-          add --node "$SIMOPUS_COLLECTION_IN_NODE"
-          add --partition "$SIMOPUS_COLLECTION_IN_PARTITION"
-          add --reservation "$SIMOPUS_COLLECTION_IN_RESERVATION"
           add --cpus "$SIMOPUS_COLLECTION_IN_CPUS"
           add --mem "$SIMOPUS_COLLECTION_IN_MEM"
           add --minutes "$SIMOPUS_COLLECTION_IN_MINUTES"
@@ -388,5 +364,5 @@ jobs:
             echo "| --- | ---: |"
             find "$SIMOPUS_COLLECTION_RESULT" -type f ! -name manifest.json -printf "| \`%P\` | %s |\n" | LC_ALL=C sort
             echo
-            echo "\`manifest.json\` in the artifact records where each task was measured."
+            echo "\`manifest.json\` in the artifact lists the site alias and attempt ID for each task."
           } >> "$GITHUB_STEP_SUMMARY"
