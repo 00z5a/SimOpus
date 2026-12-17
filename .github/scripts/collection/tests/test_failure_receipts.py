@@ -161,3 +161,22 @@ def test_recovery_rejects_linked_scratch_files(
     assert not (folder / "copy.json").exists()
     if output == "result.json":
         assert not (folder / "transfer").exists()
+
+
+@pytest.mark.parametrize("override", [None, "podman"])
+def test_recovery_defaults_to_measurement_runtime(allocation, monkeypatch, override):
+    intent, site, aid = allocation
+    site.config["runtime"] = "docker"
+    if override:
+        site.config["verification_runtime"] = override
+    (site.folder(aid) / "transfer").write_text("{}")
+    seen = []
+
+    def verify(*args, site, resume_only):
+        assert resume_only
+        seen.append(site["runtime"])
+        return {"state": "STAGED"}
+
+    monkeypatch.setattr("perfctl.site.execute", verify)
+    site.recover(intent)
+    assert seen == [override or "docker"]

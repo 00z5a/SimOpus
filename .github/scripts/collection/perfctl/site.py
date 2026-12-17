@@ -181,13 +181,18 @@ class Site:
                 if self.backend == "slurm":
                     name(self.config.get("host_partition"))
 
+    def verification_runtime(self):
+        return self.config.get(
+            "verification_runtime", self.config.get("runtime", "podman")
+        )
+
     def check_shared_gpu(self, gpus, image):
         check = self.config.get("idle_check")
         devices = self.config.get("devices")
         require(
             self.config.get("gpu_count") == gpus == 1
             and self.config.get("runtime") == "docker"
-            and self.config.get("verification_runtime") == "docker"
+            and self.verification_runtime() == "docker"
             and isinstance(image, str)
             and re.fullmatch(IMAGE, image)
             and isinstance(check, str)
@@ -553,7 +558,7 @@ class Site:
                 return status
             try:
                 verification = {
-                    "runtime": self.config.get("verification_runtime", "podman"),
+                    "runtime": self.verification_runtime(),
                     "shm_size": self.config.get("shm_size", "8g"),
                     "python_overlay": self.config.get("python_overlay"),
                     # The host may still need to verify the original replica.

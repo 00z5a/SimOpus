@@ -49,7 +49,8 @@ A forced SSH command should accept only the configured gateway name and run
 or `slurm`, with absolute `root`, `scratch` and `worker` paths. Set `gpu`,
 `gpu_count`, `images` (approved digests), `runtime` (Docker or Podman),
 `profiles` and `direct_inputs`. A dedicated direct site sets `isolated` to
-true and specifies `direct_node` and `devices`. A shared direct site sets it
+true and specifies `direct_node` and `devices`. Recovery uses `runtime` unless `verification_runtime` overrides it.
+A shared direct site sets it
 to false and supplies a single GPU, Docker and an absolute `idle_check`
 executable. It receives the device paths and exits 0 for idle, 1 for busy,
 or another code on failure. For Slurm, configure `account`, `partition`,
