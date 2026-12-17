@@ -146,33 +146,22 @@ def topology(sysfs):
     return gpus
 
 
-def devices(fixture):
-    base = fixture or Path("/")
-    if fixture is not None:
-        check(
-            base.is_absolute()
-            and base != Path("/")
-            and base.resolve(strict=True) == base,
-            "invalid fixture root",
-        )
-    gpus = topology(base / "sys")
+def devices():
+    gpus = topology(Path("/sys"))
     indices = allocation(gpus)
     selected = {"kfd": None}
     for index in indices:
         minor = gpus[index][1]
         selected[f"dri/renderD{minor}"] = minor
     for path, minor in selected.items():
-        info = plain(base / "dev" / path)
-        if fixture is not None:
-            check(stat.S_ISREG(info.st_mode), "expected fixture file")
-        else:
-            check(stat.S_ISCHR(info.st_mode), "expected character device")
-            if minor is not None:
-                check(
-                    os.major(info.st_rdev) == 226 and os.minor(info.st_rdev) == minor,
-                    "wrong render device",
-                )
-    check(topology(base / "sys") == gpus, "topology changed during discovery")
+        info = plain(Path("/dev") / path)
+        check(stat.S_ISCHR(info.st_mode), "expected character device")
+        if minor is not None:
+            check(
+                os.major(info.st_rdev) == 226 and os.minor(info.st_rdev) == minor,
+                "wrong render device",
+            )
+    check(topology(Path("/sys")) == gpus, "topology changed during discovery")
     return ",".join("/dev/" + item for item in selected)
 
 
@@ -239,11 +228,6 @@ def check_idle(paths):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--fixture-root",
-        type=Path,
-        help="offline tests only, with private sys and dev trees",
-    )
-    parser.add_argument(
         "paths",
         nargs="*",
         help="check these device paths for idle GPUs instead of mapping an allocation",
@@ -255,7 +239,7 @@ if __name__ == "__main__":
         except (OSError, ValueError, RuntimeError):
             sys.exit(2)
     try:
-        result = devices(args.fixture_root)
+        result = devices()
     except (OSError, ValueError, RuntimeError) as exc:
         detail = (
             str(exc)
