@@ -25,6 +25,12 @@ site by alias and its attempt by ID. The manifest omits the compute node,
 scheduler job ID and host log paths. On the daemon host, run
 `simopus-collection-daemon status REQUEST --json` to look up the placement.
 
+Under `GITHUB_ACTIONS=true`, the client keeps node names, scheduler job IDs,
+log paths and free-form site diagnostics out of progress, JSON output and
+step summaries. Run `simopus-collection-daemon failures REQUEST` on the daemon
+host for the full diagnostics. This display policy cannot prevent a job
+with socket access from requesting operator details itself.
+
 Runner labels select machines. Anyone who can run a workflow targeting a
 label can use the corresponding socket. A public repository relies on the
 approval of workflows from outside contributors. Inspect the proposed

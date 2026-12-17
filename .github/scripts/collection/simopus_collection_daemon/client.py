@@ -42,6 +42,10 @@ class Unreachable(Exception):
     """No Daemon answered on the socket. It may be restarting."""
 
 
+def in_actions(environ=os.environ):
+    return environ.get("GITHUB_ACTIONS") == "true"
+
+
 def call(path, message, sink=None):
     """One connection: a JSON request, a JSON answer, then optionally one file."""
     try:
@@ -50,7 +54,7 @@ def call(path, message, sink=None):
             # Everything else answers at once. A Daemon that hangs is unreachable.
             sock.settimeout(900 if message.get("op") == "submit" else 120)
             sock.connect(str(path))
-            sock.sendall(encode(message))
+            sock.sendall(encode(dict(message, operator=not in_actions())))
             sock.shutdown(socket.SHUT_WR)
             with sock.makefile("rb") as stream:
                 line = stream.readline()
@@ -63,12 +67,14 @@ def call(path, message, sink=None):
                     shutil.copyfileobj(stream, sink)
                 return answer
     except (ConnectionError, FileNotFoundError, PermissionError, TimeoutError) as error:
+        if in_actions():
+            raise Unreachable("cannot reach the Daemon") from error
         raise Unreachable(f"cannot reach the Daemon at {path}: {error}") from error
 
 
 def origin(environ=os.environ):
     """Where a submission came from, when a workflow job runs the Client."""
-    if environ.get("GITHUB_ACTIONS") != "true":
+    if not in_actions(environ):
         return None
     found = {
         key: environ.get("GITHUB_" + key.upper())
@@ -103,7 +109,7 @@ def summary(status):
         f"Request        {status['request']}",
         f"Status         {status['status']}",
     ]
-    if status.get("detail"):
+    if status.get("detail") and not in_actions():
         lines.append(f"Detail         {plain(status['detail'])}")
     lines += ["", f"Tasks          {len(status['tasks']):>4}"]
     for label, states in SUMMARY:
@@ -115,11 +121,23 @@ def summary(status):
     return "\n".join(lines)
 
 
+def operator_hint(request):
+    return f"On the daemon host, run simopus-collection-daemon failures {request}."
+
+
 def describe(failures):
     """Every field an operator needs to find the failed job."""
     lines = []
     for item in failures:
         item = {key: plain(value) for key, value in item.items() if value is not None}
+        if in_actions():
+            if "task" in item:
+                lines.append(
+                    f"Task {item['task']} of {item['request']} is {item['status']} "
+                    f"at site {item.get('site')} (attempt {item.get('attempt')})."
+                )
+            lines.append(operator_hint(item["request"]))
+            continue
         if "task" not in item:
             lines.append(f"Request {item['request']}: {item.get('reason')}")
             continue
