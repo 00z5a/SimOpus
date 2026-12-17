@@ -608,7 +608,9 @@ def test_strict_mapping_requires_only_canonical_unique_devices(devices, count):
         worker.check_rocm_devices(devices.split(","), count)
 
 
-@pytest.mark.parametrize("case", ["idle", "busy", "vram", "queue", "other", "missing"])
+@pytest.mark.parametrize(
+    "case", ["idle", "busy", "vram", "queue", "other", "missing", "teardown"]
+)
 def test_idle_check_reads_only_the_selected_gpu(topology, helper, case):
     root, _, _ = topology
     sysfs = root / "sys"
@@ -621,6 +623,8 @@ def test_idle_check_reads_only_the_selected_gpu(topology, helper, case):
     queue.mkdir(parents=True)
     (queue / "gpuid").write_text("11" if case == "queue" else "23")
     (proc / "vram_11").write_text("1" if case == "vram" else "0")
+    if case == "teardown":
+        (queue / "gpuid").unlink()
     if case == "other":
         (proc / "vram_23").write_text("123")
     if case == "missing":

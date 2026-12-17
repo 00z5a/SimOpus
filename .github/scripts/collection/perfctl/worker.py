@@ -250,7 +250,9 @@ def gpu_idle(check, devices):
             stderr=subprocess.DEVNULL,
             timeout=10,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired:
+        return False
+    except OSError as exc:
         raise ValueError("GPU idle check failed") from exc
     require(result.returncode in (0, 1), "GPU idle check failed")
     return result.returncode == 0
@@ -765,13 +767,6 @@ def _execute(
                 ):
                     measurement["placement"] = host_placement(site, meta["image"])
                 cmd, env = command(root, work, measurement, args)
-                if check := site.get("idle_check"):
-                    devices = (
-                        site["devices"]
-                        if direct
-                        else os.environ["SIMOPUS_COLLECTION_DEVICES"].split(",")
-                    )
-                    require(gpu_idle(check, devices), "GPU busy before measurement")
             except ValueError as error:
                 return fail(str(error), retryable=False)
             try:
@@ -782,6 +777,23 @@ def _execute(
                     retryable=False,
                 )
                 raise
+            try:
+                if check := site.get("idle_check"):
+                    devices = (
+                        site["devices"]
+                        if direct
+                        else os.environ["SIMOPUS_COLLECTION_DEVICES"].split(",")
+                    )
+                    # Keep the claim and the slot while the shared GPU is busy.
+                    # No started fence or scratch exists until the scan succeeds.
+                    while not gpu_idle(check, devices):
+                        if direct and (dest / "cancel.json").exists():
+                            return fail("cancelled before measurement", retryable=False)
+                        time.sleep(2)
+            except ValueError as error:
+                return fail(str(error), retryable=False)
+            if direct and (dest / "cancel.json").exists():
+                return fail("cancelled before measurement", retryable=False)
             # This fence lives outside scratch and survives allocation loss.
             (dest / "started").mkdir()
             sync(dest)

@@ -189,9 +189,8 @@ def idle(sysfs, minors):
                         if int((queue / "gpuid").read_text()) in selected:
                             return False
         except FileNotFoundError:
-            # A process that exited during the sample is no longer a user.
-            if process.exists():
-                raise
+            # A process or one of its queues disappeared. Sample again before launch.
+            return False
     return True
 
 

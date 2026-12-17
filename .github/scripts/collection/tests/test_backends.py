@@ -428,3 +428,55 @@ def test_native_worker_refuses_uncontained_execution(tmp_path, backend):
         command(
             tmp_path, tmp_path, dict(backend=backend, image=None), ["-m", "simopus"]
         )
+
+
+def test_idle_scan_timeout_defers_the_same_intent(lab, tmp_path, monkeypatch):
+    site, check, intent = shared_site(lab, tmp_path, monkeypatch)
+
+    def timeout(cmd, **options):
+        assert cmd[0] == str(check)
+        raise subprocess.TimeoutExpired(cmd, 10)
+
+    monkeypatch.setattr(subprocess, "run", timeout)
+    assert site.request("submit", intent) == {"state": "WAITING_FOR_SLOT"}
+    assert site.observe(intent) == {"state": "ABSENT"}
+
+
+def test_occupied_after_claim_waits_without_spending_a_retry(
+    station, lab, tmp_path, monkeypatch
+):
+    from test_daemon_faults import TINY, task
+
+    site, check, _ = shared_site(lab, tmp_path, monkeypatch)
+    (tmp_path / "site.json").write_text(json.dumps(site.config))
+    (tmp_path / "docker").symlink_to(tmp_path / "podman")
+    executable(
+        check,
+        f"""
+if mkdir {tmp_path}/first 2>/dev/null; then exit 0; fi
+touch {tmp_path}/busy
+test -f {tmp_path}/available
+""",
+    )
+    daemon = station[0](sites={"test": site.config})
+    daemon.handler.submit(TINY | {"request": "r1"})
+    daemon.round()
+    aid = task(daemon)["attempt"]
+    folder = site.folder(aid)
+    try:
+        wait_for(tmp_path / "busy")
+        assert not (folder / "started").exists()
+    finally:
+        (tmp_path / "available").touch()
+    deadline = time.monotonic() + 15
+    while not (folder / "complete.json").exists():
+        assert time.monotonic() < deadline and not (folder / "failed.json").exists()
+        time.sleep(0.05)
+    daemon.round()
+    assert daemon.handler.status("r1")["status"] == "READY"
+    current = task(daemon)
+    assert (current["attempt"], current["attempts"], current["remaining"]) == (
+        aid,
+        1,
+        1,
+    )
