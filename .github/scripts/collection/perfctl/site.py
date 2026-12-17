@@ -21,11 +21,11 @@ from .batch import (
     submit_batch,
     validate_capacity,
 )
-from .build import describe_bundle, inspect_bundle
+from .build import IMAGE, describe_bundle, inspect_bundle
 from .common import digest, encode, name, publish, read, require, sha, sync
 from .delivery import BundleTransferError, header, install, send, ssh
 from .models import identities, verify_models
-from .worker import container_options, execute
+from .worker import check_rocm_devices, container_options, execute
 
 # The detached worker needs the site's runtime sockets and user session.
 # Its collector receives a separate, explicit environment in worker.command.
@@ -150,11 +150,14 @@ class Site:
             gpus = meta["parts"][part]["gpus"]
             validate_capacity(self.config, gpus)
             if self.backend == "direct":
-                require(
-                    self.config.get("gpu_count")
-                    and self.config.get("isolated") is True,
-                    "direct workers require a dedicated isolated host",
-                )
+                if self.config.get("isolated") is False:
+                    self.check_shared_gpu(gpus, meta.get("image"))
+                else:
+                    require(
+                        self.config.get("gpu_count")
+                        and self.config.get("isolated") is True,
+                        "direct workers require a dedicated isolated host",
+                    )
                 name(self.config.get("direct_node"))
                 require(
                     os.access(self.config["worker"], os.X_OK), "missing direct worker"
@@ -177,6 +180,41 @@ class Site:
                 host_cpu_count(self.config)
                 if self.backend == "slurm":
                     name(self.config.get("host_partition"))
+
+    def check_shared_gpu(self, gpus, image):
+        check = self.config.get("idle_check")
+        devices = self.config.get("devices")
+        require(
+            self.config.get("gpu_count") == gpus == 1
+            and self.config.get("runtime") == "docker"
+            and self.config.get("verification_runtime") == "docker"
+            and isinstance(image, str)
+            and re.fullmatch(IMAGE, image)
+            and isinstance(check, str)
+            and Path(check).is_absolute()
+            and Path(check).is_file()
+            and os.access(check, os.X_OK)
+            and isinstance(devices, list)
+            and all(isinstance(d, str) for d in devices),
+            "shared direct workers require one GPU, pinned Docker and an idle check",
+        )
+        check_rocm_devices(devices, 1)
+
+    def idle(self):
+        # Run only the site's check, under the same lock the worker inherits.
+        # Exit 1 means occupied. A failed check cannot authorize a launch.
+        try:
+            result = subprocess.run(
+                [self.config["idle_check"], *self.config["devices"]],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ValueError("GPU idle check failed") from exc
+        require(result.returncode in (0, 1), "GPU idle check failed")
+        return result.returncode == 0
 
     def folder(self, attempt):
         require(re.fullmatch("[a-f0-9]{32}", attempt), "invalid attempt")
@@ -287,6 +325,8 @@ class Site:
                             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
                         except BlockingIOError:
                             return {"state": "WAITING_FOR_SLOT"}
+                    if self.config["isolated"] is False and not self.idle():
+                        return {"state": "WAITING_FOR_SLOT"}
                     return self._dispatch(
                         folder, intent, (slot.fileno(), active.fileno())
                     )

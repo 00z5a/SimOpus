@@ -29,6 +29,9 @@ def inventory(folder):
     return files
 
 
+IMAGE = r"[a-zA-Z0-9./:_-]+@sha256:[0-9a-f]{64}"
+
+
 def inspect_bundle(folder):
     meta = read(folder / "bundle.json")
     require(inventory(folder) == meta["files"], "changed bundle")
@@ -180,7 +183,7 @@ def prepare(
         )
     if image:
         require(
-            re.fullmatch(r"[a-zA-Z0-9./:_-]+@sha256:[0-9a-f]{64}", image),
+            re.fullmatch(IMAGE, image),
             "pin image by digest",
         )
 

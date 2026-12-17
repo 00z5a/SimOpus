@@ -312,3 +312,76 @@ sys.exit(125)
     Site(lab[1]).submit(intent)
     wait_for(Site(s).folder(aid) / "failed.json")
     assert read(observed) == [paths if set_optional else {}, [], []]
+
+
+def shared_site(lab, tmp_path, monkeypatch):
+    _, site, rev = native_site(lab, tmp_path, monkeypatch, "direct")
+    check = tmp_path / "check"
+    image = "fixture@sha256:" + "a" * 64
+    site.update(
+        gpu_count=1,
+        isolated=False,
+        runtime="docker",
+        verification_runtime="docker",
+        devices=["/dev/kfd", "/dev/dri/renderD129"],
+        images=[image],
+        idle_check=str(check),
+    )
+    path = Path(site["root"]) / "builds" / rev / "tiny" / "bundle.json"
+    path.write_text(json.dumps(read(path) | dict(image=image)))
+    executable(check, "exit 1")
+    return Site(site), check, staged(lab)
+
+
+def test_shared_direct_waits_for_idle_under_slot_lock(lab, tmp_path, monkeypatch):
+    site, check, intent = shared_site(lab, tmp_path, monkeypatch)
+    folder = site.folder(intent["attempt"])
+    assert site.submit(intent) == {"state": "WAITING_FOR_SLOT"}
+    assert not (folder / "claimed").exists()
+    executable(check, "exit 2")
+    with pytest.raises(ValueError, match="idle check failed"):
+        site.submit(intent)
+    assert not (folder / "claimed").exists()
+    executable(
+        check,
+        f"""
+test "$*" = "/dev/kfd /dev/dri/renderD129" || exit 2
+if flock -n {site.root}/slot.lock true; then exit 2; fi
+echo idle
+""",
+    )
+    executable(Path(site.config["worker"]), f"touch {folder}/ran")
+    site.submit(intent)
+    wait_for(folder / "ran")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"idle_check": "relative"},
+        {"runtime": "podman"},
+        {"verification_runtime": "podman"},
+        {"devices": ["/dev/kfd"]},
+        {"devices": ["/dev/kfd", "/dev/dri/renderD128", "/dev/dri/renderD129"]},
+        {"gpu_count": 2},
+        {"isolated": None},
+    ],
+)
+def test_shared_direct_requires_explicit_site_policy(lab, tmp_path, monkeypatch, bad):
+    site, _, intent = shared_site(lab, tmp_path, monkeypatch)
+    site.config.update(bad)
+    with pytest.raises(ValueError):
+        site.submit(intent)
+    assert not (site.folder(intent["attempt"]) / "claimed").exists()
+
+
+@pytest.mark.parametrize(
+    ("gpus", "image"),
+    [(0, "fixture@sha256:" + "a" * 64), (1, None), (1, "fixture:latest")],
+)
+def test_shared_direct_rejects_host_or_unpinned_work(
+    lab, tmp_path, monkeypatch, gpus, image
+):
+    site, _, _ = shared_site(lab, tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match="shared direct"):
+        site.check_shared_gpu(gpus, image)

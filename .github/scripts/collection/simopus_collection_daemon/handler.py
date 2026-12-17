@@ -13,6 +13,7 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
+from perfctl.build import IMAGE
 from perfctl.common import name, publish, require
 from perfctl.delivery import INPUT_SUFFIXES, direct_recipe
 from perfctl.revision import resolve
@@ -38,7 +39,7 @@ TEXT = {
     "simopus_ref": r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}",
     "gpu": r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}",
     "framework": r"[0-9A-Za-z][0-9A-Za-z.+_-]{0,79}",
-    "image": r"[a-zA-Z0-9./:_-]+@sha256:[0-9a-f]{64}",
+    "image": IMAGE,
 }
 ORIGIN = {
     "repository",
