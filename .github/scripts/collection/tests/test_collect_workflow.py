@@ -655,3 +655,32 @@ def test_cancel_workflow_passes_real_client_parser(
     assert cancel.command == "cancel" and status.command == "status"
     assert cancel.request == status.request == ident
     assert (cancel.task, cancel.attempt) == (task or None, attempt or None)
+
+
+def test_collection_ci_runs_offline_suite_on_hosted_pull_requests():
+    import yaml
+
+    workflow = Path(".github/workflows/collection-tests.yml")
+    config = yaml.load(workflow.read_text(), Loader=yaml.BaseLoader)
+    assert {
+        ".github/scripts/collection/**",
+        str(WORKFLOW),
+        ".github/workflows/collect-cancel.yml",
+        str(workflow),
+    } <= set(config["on"]["pull_request"]["paths"])
+    assert config["permissions"] == {"contents": "read"}
+    (job,) = config["jobs"].values()
+    assert job["runs-on"] == "ubuntu-latest"
+    actions = [step for step in job["steps"] if "uses" in step]
+    assert all(
+        re.fullmatch(r"actions/[a-z-]+@[0-9a-f]{40}", step["uses"]) for step in actions
+    )
+    (checkout,) = [
+        step for step in actions if step["uses"].startswith("actions/checkout@")
+    ]
+    assert checkout["with"] == {"fetch-depth": "0", "persist-credentials": "false"}
+    commands = "\n".join(step.get("run", "") for step in job["steps"])
+    assert (
+        "SIMOPUS_COLLECTION_SOURCE" in commands
+        and "pytest -q .github/scripts/collection/tests" in commands
+    )
