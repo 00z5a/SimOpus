@@ -16,7 +16,20 @@ The daemon accepts any branch or tag of the configured source repository.
 It checks that a full commit ID is reachable from the specified ref.
 Commits found only on a fork or a pull request ref cannot be collected.
 Review which branches can run code and who can download the resulting
-artifacts. Collection manifests include site, node and job identifiers.
+artifacts.
+
+A published result contains the verified PerfDB files and a manifest with
+the source revision, input identity, software and hardware versions, workflow
+origin when present, and checksums. Each task and merge input identifies its
+site by alias and its attempt by ID. The manifest omits the compute node,
+scheduler job ID and host log paths. On the daemon host, run
+`simopus-collection-daemon status REQUEST --json` to look up the placement.
+
+Under `GITHUB_ACTIONS=true`, the client keeps node names, scheduler job IDs,
+log paths and free-form site diagnostics out of progress, JSON output and
+step summaries. Run `simopus-collection-daemon failures REQUEST` on the daemon
+host for the full diagnostics. This display policy cannot prevent a job
+with socket access from requesting operator details itself.
 
 Runner labels select machines. Anyone who can run a workflow targeting a
 label can use the corresponding socket. A public repository relies on the
@@ -106,7 +119,9 @@ attempt workspace and the devices assigned to the measurement.
 
 `collect.yml` submits, waits, fetches and confirms the uploaded artifact.
 `collect-cancel.yml` cancels a request or its named task and attempt. Both
-invoke the installed client. Assign dedicated runners the `collect-short`
+invoke the installed client. GitHub logs step environments, so use site aliases
+and keep node, partition and reservation choices in the site settings or
+the operator CLI. Treat all workflow inputs as public. Assign dedicated runners the `collect-short`
 or `collect-wait` label and restrict which jobs may use them.
 
 | Variable | Purpose |

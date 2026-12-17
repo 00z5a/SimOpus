@@ -235,10 +235,19 @@ def rows_of(database, query):
 # -- what is delivered -----------------------------------------------------
 
 
-def test_single_task_is_delivered_as_accepted_with_its_origin(station, sock, tmp_path):
+def test_single_task_is_delivered_as_accepted_with_its_origin(
+    station, sock, tmp_path, monkeypatch
+):
     start, site, rev, _ = station
     daemon = start(socket=sock)
-    status = complete(daemon, {"test": site}, node="node1")
+
+    def placed(client, action, payload, reply):
+        if action in ("observe", "resume") and reply.get("state") == "SEALED":
+            return reply | {"host": "private-worker-07"}
+        return reply
+
+    with site_calls(monkeypatch, answer=placed):
+        status = complete(daemon, {"test": site}, node="node1")
     assert status["status"] == "READY"
     attempt = task(daemon)["attempt"]
     out = tmp_path / "out"
@@ -263,20 +272,18 @@ def test_single_task_is_delivered_as_accepted_with_its_origin(station, sock, tmp
             size=sealed.stat().st_size,
         )
     ]
-    # Which attempt, site, node and job produced which original runs. A site
-    # that knows where its worker ran says so, else the requested node stands.
-    placed = Site(site).folder(attempt) / "host.json"
-    node = read(placed) if placed.exists() else "node1"
+    [private] = status["tasks"]
+    assert private["node"] == "private-worker-07" and private["job"] == attempt
+    assert private["node"] not in json.dumps(delivered)
+    assert "node1" not in json.dumps(delivered)
     [origin] = delivered["tasks"]
+    assert not {"node", "job"} & origin.keys()
     assert {
-        key: origin[key]
-        for key in ("task", "attempt", "site", "node", "job", "digest", "runs")
+        key: origin[key] for key in ("task", "attempt", "site", "digest", "runs")
     } == dict(
         task="gemm",
         attempt=attempt,
         site="test",
-        node=node,
-        job=attempt,
         digest=digest(sealed),
         runs=[1],
     )
@@ -361,6 +368,8 @@ def test_several_tasks_are_merged_by_the_isolated_merger(
     ]
     gemm, prompts = task(daemon), task(daemon, name="prompts")
     assert "parent" not in delivered["merge"]
+    for item in delivered["tasks"] + delivered["merge"]["inputs"]:
+        assert not {"node", "job"} & item.keys()
     for item in delivered["merge"]["inputs"]:
         assert not {"lane", "control", "checkpoint"} & item.keys()
         for key in ("revision", "ref", "tip"):
@@ -734,7 +743,7 @@ def test_command_line_takes_a_request_from_submission_to_confirmation(
         assert cli(sock, *submit, *version, "--node", "node1") == 0
         assert json.loads(printed().out)["created"] is False
         assert cli(sock, *submit, *version, "--node", "node2") == 1
-        assert "already bound" in printed().err
+        assert "Request refused" in printed().err
         [request] = daemon.store.requests()
         assert request["resolved"]["origin"]["run_id"] == "7001"
         assert request["submission"] == dict(
@@ -754,7 +763,7 @@ def test_command_line_takes_a_request_from_submission_to_confirmation(
             "r7001"
         ]
         assert cli(sock, "fetch", "r7001", "--output", tmp_path / "early") == 1
-        assert "no result yet" in printed().err
+        assert "Request refused" in printed().err
         Site(site).work(shown["tasks"][0]["attempt"])
         daemon.round()
         assert cli(sock, "wait", "r7001", "--interval", 0.01) == 0
@@ -801,9 +810,9 @@ def test_command_line_takes_a_request_from_submission_to_confirmation(
         # A repository the Daemon does not trust is told so, not ignored.
         monkeypatch.setenv("GITHUB_REPOSITORY_ID", "43")
         assert cli(sock, "submit", "--request", "r7002", "--profile", "tiny", *version)
-        assert "may not submit" in printed().err
+        assert "Request refused" in printed().err
         assert cli(sock, "status", "r7002") == 1
-        assert "unknown request" in printed().err
+        assert "Request refused" in printed().err
     # Without a Daemon every command but `wait` fails at once, and says why.
     # Its exit status differs from an answer about a request.
     assert cli(sock, "status", "r7001") == 69
@@ -1401,3 +1410,88 @@ def test_database_of_another_version_is_not_opened(station):
     with pytest.raises(ValueError, match="another version"):
         start()
     assert rows(daemon, "SELECT request_id FROM requests") == [("r1",)]
+
+
+def test_actions_omit_private_diagnostics_and_keep_operator_details(
+    station, sock, monkeypatch, tmp_path, capsys
+):
+    start, site, *_ = station
+    daemon = start(socket=sock)
+    given = TINY | {"request": "r1", "node": "node1", "retries": 0}
+    daemon.handler.submit(given)
+    daemon.round()
+    attempt = task(daemon)["attempt"]
+    reason = "node1 reported scheduler-918 at /private/worker/log"
+    fail(site, attempt, reason=reason)
+    daemon.round()
+    request = daemon.store.get_request("r1")
+    daemon.store.save_request(dict(request, detail=reason))
+    with serving(daemon):
+        assert cli(sock, "failures", "r1") == 0
+        private = capsys.readouterr().out
+        assert reason in private and f"attempts/{attempt}/" in private
+        assert f"job       {attempt}" in private
+        assert cli(sock, "status", "--json", "r1") == 0
+        assert json.loads(capsys.readouterr().out)["tasks"][0]["node"] == "node1"
+
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+        code, shown, output, summary = waited(sock, "r1", monkeypatch, tmp_path)
+        assert (code, output) == (1, "status=NEEDS_ATTENTION\n")
+        for text in (shown, summary):
+            assert "test" in text and attempt in text
+            assert "simopus-collection-daemon failures r1" in text
+            assert "daemon host" in text
+            assert "job       " not in text and "node      " not in text
+        messages = [shown, summary]
+        for args in (
+            ("status",),
+            ("status", "r1"),
+            ("status", "--json", "r1"),
+            ("failures", "r1"),
+            ("failures", "--json"),
+            (
+                "submit",
+                "--request",
+                "r1",
+                "--profile",
+                "tiny",
+                "--node",
+                "node1",
+                "--simopus-revision",
+                "v1",
+                "--retries",
+                "0",
+            ),
+        ):
+            assert cli(sock, *args) == 0
+            messages.append(capsys.readouterr().out)
+        # Wait clients already running at upgrade time send no display preference.
+        for op in ("failures", "status"):
+            with socket.socket(socket.AF_UNIX) as connection:
+                connection.connect(sock)
+                connection.sendall(
+                    json.dumps(dict(op=op, request="r1")).encode() + b"\n"
+                )
+                messages.append(connection.makefile().readline())
+        for text in messages:
+            assert not any(
+                key in text
+                for key in (
+                    "node1",
+                    "scheduler-918",
+                    "/private/",
+                    "attempts/",
+                    '"node"',
+                    '"job"',
+                    '"logs"',
+                )
+            )
+
+        def refused(_):
+            raise ValueError(reason)
+
+        monkeypatch.setattr(daemon.handler, "status", refused)
+        assert cli(sock, "status", "r1") == 1
+        assert reason not in capsys.readouterr().err
+    assert cli(sock, "status", "r1") == 69
+    assert sock not in capsys.readouterr().err

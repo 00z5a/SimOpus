@@ -251,7 +251,10 @@ def main(argv=None):
         print(f"simopus-collection-daemon: {error}", file=sys.stderr)
         return 69
     except (client.Refused, ValueError, OSError) as error:
-        print(f"simopus-collection-daemon: {client.plain(error)}", file=sys.stderr)
+        message = client.plain(error)
+        if client.in_actions() and isinstance(error, OSError):
+            message = "Could not read or write a collection file."
+        print(f"simopus-collection-daemon: {message}", file=sys.stderr)
         return 1
 
 

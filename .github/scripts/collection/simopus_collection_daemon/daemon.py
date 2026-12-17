@@ -19,6 +19,7 @@ from pathlib import Path
 from perfctl.common import encode, require
 
 from .aggregator import Aggregator
+from .client import operator_hint
 from .config import Paths, Sites
 from .dispatcher import Dispatcher
 from .handler import MAX_INPUT, Handler
@@ -31,6 +32,23 @@ MAX_LINE = 4 * MAX_INPUT
 RETRY_CAP = 600
 
 
+def workflow_reply(answer):
+    """Keep placement and free-form site diagnostics off public output.
+
+    Apply this before serialization so even a wait started before an upgrade
+    receives safe status and failure records. This is display policy only.
+    """
+    answer.pop("data", None)  # The ping reply names the daemon directory.
+    for row in (answer, *answer.get("requests", [])):
+        if "detail" in row:
+            row["detail"] = None
+    for row in (*answer.get("tasks", []), *answer.get("failures", [])):
+        for key in ("node", "job", "logs", "reason"):
+            row.pop(key, None)
+    for row in answer.get("failures", []):
+        row["reason"] = operator_hint(row["request"])
+
+
 class Connection(socketserver.StreamRequestHandler):
     """One JSON request, one JSON answer, then at most one file."""
 
@@ -40,13 +58,22 @@ class Connection(socketserver.StreamRequestHandler):
     def handle(self):
         daemon = self.server.daemon
         path = None
+        operator = False
         try:
             line = self.rfile.readline(MAX_LINE)
             require(line.endswith(b"\n"), "invalid request")
-            answer, path = daemon.answer(json.loads(line))
+            message = json.loads(line)
+            operator = isinstance(message, dict) and message.get("operator") is True
+            answer, path = daemon.answer(message)
+            if not operator:
+                workflow_reply(answer)
             answer = {"ok": True} | answer
         except (ValueError, KeyError, TypeError, Conflict) as error:
-            answer = {"ok": False, "error": str(error) or type(error).__name__}
+            reason = str(error) or type(error).__name__
+            if not operator:
+                log.warning("workflow request refused: %s", reason)
+                reason = "Request refused. Check the daemon log on the daemon host."
+            answer = {"ok": False, "error": reason}
         except Exception:
             log.exception("request failed")
             answer = {"ok": False, "error": "internal error, see the daemon log"}
