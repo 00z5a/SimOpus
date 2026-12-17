@@ -1,0 +1,70 @@
+# Collection daemon
+
+The daemon pins a SimOpus source revision, builds a collection bundle, schedules
+its tasks and keeps each verified PerfDB until delivery. The client talks to
+the daemon over a Unix socket. Access to that socket grants control over the
+queue. Restrict it to trusted clients.
+
+## Install
+
+Copy this directory from a reviewed revision to a new release directory on
+each host. Keep the executable bits and put that directory on `PATH`. The
+entry point needs Python 3.12 and GNU `env`. It loads the adjacent
+`simopus_collection_daemon` and `perfctl` packages in isolated mode. Check
+`simopus-collection-daemon --help` and `simopus-collection-daemon site --help`
+from outside the checkout. Keep settings, keys and writable data outside
+the release. A runner needs only read access to the release and access to
+the client socket.
+
+## Configure
+
+Run `simopus-collection-daemon serve --config daemon.json` under a service
+manager. Use absolute paths for `data` (persistent scheduler, bundles,
+results and backups) and `socket`. Set `source` to the Git URL, `source_id`
+to its stable identifier, and `default_site` to a key in `sites`. Each entry
+holds local site settings or an `ssh` alias, an absolute `ssh_config` and
+a restricted `gateway` command. Declare allowed `nodes`, supported `features`
+(`direct` inputs and optional batch `resources`), and `max_in_flight`.
+Use `profiles` for approved recipes, `defaults` for GPU, framework, image
+and retry policy, and `trusted_repositories` for numeric workflow origin IDs.
+Origin metadata alone cannot authenticate a socket client.
+
+Configure `isolation.builder` and `isolation.merger` as argument arrays for
+offline sandboxes. Run `simopus-collection-daemon site builder SETTINGS` or
+`site merger SETTINGS` inside the sandbox with binary stdin and stdout.
+Supply a private writable `root` and approved `inputs.models` in its JSON
+settings. The builder needs Git, uv, Hatchling and the wheel's dependencies
+available offline. Give tested code no credentials, network, service state,
+home directory or container runtime socket.
+
+A forced SSH command should accept only the configured gateway name and run
+`simopus-collection-daemon site serve site.json`. Set `backend` to `direct`
+or `slurm`, with absolute `root`, `scratch` and `worker` paths. Set `gpu`,
+`gpu_count`, `images` (approved digests), `runtime` (Docker or Podman),
+`profiles` and `direct_inputs`. A dedicated direct site sets `isolated` to
+true and specifies `direct_node` and `devices`. A shared direct site sets it
+to false and supplies a single GPU, Docker and an absolute `idle_check`
+executable. It receives the device paths and exits 0 for idle, 1 for busy,
+or another code on failure. For Slurm, configure `account`, `partition`,
+optional `reservation`, `minutes`, `mem` and `cpus_per_task`. Enable
+`scontrol_status` when accounting omits completed jobs. Apply resource limits
+and a read-only root to site containers and mount only approved inputs,
+the attempt workspace and the devices assigned to the measurement.
+
+## Workflows and environment
+
+`collect.yml` submits, waits, fetches and confirms the uploaded artifact.
+`collect-cancel.yml` cancels a request or its named task and attempt. Both
+invoke the installed client. Assign dedicated runners the `collect-short`
+or `collect-wait` label and restrict which jobs may use them.
+
+| Variable | Purpose |
+| --- | --- |
+| `SIMOPUS_COLLECTION_SOCKET` | Client socket path, overridden by `--socket` |
+| `SIMOPUS_COLLECTION_DEVICES` | Comma-separated device paths supplied by the allocation helper |
+| `SIMOPUS_COLLECTION_MODEL_HASH_WORKERS` | Number of parallel hash workers for model files, default 1 |
+| `SIMOPUS_COLLECTION_SOURCE` | Full clone for the collection integration tests |
+| `SIMOPUS_PERFDB_DIR`, `SIMOPUS_SCRATCH_DIR`, `SIMOPUS_CACHE_DIR` | Bundle and attempt paths set by the worker |
+
+The workflows set their own step inputs, wait limits and artifact metadata.
+The client reads GitHub's standard run and repository variables for provenance.
