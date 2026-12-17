@@ -169,7 +169,6 @@ def leaf(site, models, key):
         gpu="mi355x",
         framework="0.5.22",
         image=None,
-        lane="development",
         request=key,
         part="x",
         attempt=key,
@@ -194,7 +193,7 @@ def test_snapshot_rejects_mixed_target_or_draft_but_accepts_replicas(lab, tmp_pa
         with pytest.raises(ValueError, match="model"):
             snapshot.check([a, dict(b, facts={"models": different})])
     with pytest.raises(ValueError):
-        snapshot.check([a, dict(b, lane="release")])
+        snapshot.check([a, dict(b, revision="d" * 40)])
 
 
 def test_checkpoint_digest_tracks_bytes_and_relative_names_only(lab, tmp_path):

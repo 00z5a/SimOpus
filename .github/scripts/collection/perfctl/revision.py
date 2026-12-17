@@ -1,8 +1,10 @@
 """Resolve an authorized source ref at admission only."""
 
+import os
 import re
 import subprocess
 import tempfile
+from urllib.parse import urlsplit
 
 from .common import digest, require, sha
 
@@ -26,11 +28,26 @@ def resolve(source, revision, ref="", *, capture=None):
         all(c.startswith(("refs/heads/", "refs/tags/")) for c in candidates),
         "invalid namespace",
     )
+    location = os.fspath(source)
+    if re.match(r"^(?:[^/@:]+@)?[^/:]+:(?!//)", location):
+        protocol = "ssh"
+    else:
+        protocol = urlsplit(location).scheme or "file"
+    require(protocol in ("https", "ssh", "file"), "unsupported source protocol")
     with tempfile.TemporaryDirectory() as tmp:
+        env = dict(
+            PATH=os.environ["PATH"],
+            HOME="/nonexistent",
+            TMPDIR=tmp,
+            GIT_CONFIG_GLOBAL=os.devnull,
+            GIT_CONFIG_NOSYSTEM="1",
+            GIT_ALLOW_PROTOCOL=protocol,
+            GIT_TERMINAL_PROMPT="0",
+        )
 
         def git(*args):
             return subprocess.check_output(
-                ["git", "-C", tmp, *args], text=True, timeout=120
+                ["git", "-C", tmp, *args], text=True, timeout=120, env=env
             ).strip()
 
         git("init", "-q")
@@ -67,6 +84,7 @@ def resolve(source, revision, ref="", *, capture=None):
                     ["git", "-C", tmp, "pack-objects", "-q", "--stdout", "--revs"],
                     input=(tree + "\n").encode(),
                     stdout=output,
+                    env=env,
                     check=True,
                     timeout=120,
                 )

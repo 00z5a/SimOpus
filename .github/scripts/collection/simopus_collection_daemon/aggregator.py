@@ -120,16 +120,14 @@ class Aggregator:
             wheel=resolved.get("wheel"),
             ref=resolved["ref"],
             tip=resolved["tip"],
-            control="simopus-collection-daemon",
             site=accepted["site"],
             node=accepted["node"],
             job=accepted["job"],
             models=resolved.get("models", {}),
-            checkpoint=None,
             plan=task["spec"]["digest"],
             **{
                 k: resolved[k]
-                for k in ("source", "revision", "gpu", "framework", "image", "lane")
+                for k in ("source", "revision", "gpu", "framework", "image")
             },
         )
 
@@ -162,8 +160,7 @@ class Aggregator:
                 require(
                     isinstance(merged, dict)
                     and merged.get("inputs") == spec["inputs"]
-                    and merged.get("revision") == resolved["revision"]
-                    and merged.get("parent") is None,
+                    and merged.get("revision") == resolved["revision"],
                     "the merger answered for other inputs",
                 )
                 receive(stream, merged, partial, limit=MAX_DATABASE)

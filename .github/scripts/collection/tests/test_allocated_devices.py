@@ -12,11 +12,13 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import executable, staged
+from device_fixture import simulated
 from perfctl import worker
 from perfctl.common import read
 from perfctl.site import Site
 from test_backends import native_site
 
+FIXTURE = Path(__file__).with_name("device_fixture.py")
 HELPER = Path(__file__).resolve().parents[1] / "allocated-devices.py"
 MASKS = (
     "ROCR_VISIBLE_DEVICES",
@@ -72,7 +74,7 @@ def deny_reads(monkeypatch, blocked, code=errno.EPERM):
 
 def invoke(root, **masks):
     return subprocess.run(
-        [sys.executable, "-I", HELPER, "--fixture-root", root],
+        [sys.executable, "-IB", FIXTURE, root],
         text=True,
         capture_output=True,
         env=masks,
@@ -131,21 +133,21 @@ def test_production_device_numbers_and_stable_topology(monkeypatch, helper):
         ),
     }
     monkeypatch.setattr(helper, "plain", lambda path: observed[str(path)])
-    assert helper.devices(None) == "/dev/kfd,/dev/dri/renderD133"
+    assert helper.devices() == "/dev/kfd,/dev/dri/renderD133"
     device = observed["/dev/dri/renderD133"]
     for pair in ((226, 134), (1, 133)):
         device.st_rdev = os.makedev(*pair)
         with pytest.raises(ValueError, match="wrong render device"):
-            helper.devices(None)
+            helper.devices()
     device.st_rdev = os.makedev(226, 133)
     observed["/dev/kfd"].st_mode = stat.S_IFREG
     with pytest.raises(ValueError, match="character device"):
-        helper.devices(None)
+        helper.devices()
     observed["/dev/kfd"].st_mode = stat.S_IFCHR
     view = iter([[(1, 133)], [(2, 133)]])
     monkeypatch.setattr(helper, "topology", lambda path: next(view))
     with pytest.raises(ValueError, match="topology changed"):
-        helper.devices(None)
+        helper.devices()
 
 
 @pytest.mark.parametrize(
@@ -217,7 +219,7 @@ def test_slurm_visible_ordinals_follow_readable_gpus(
     monkeypatch.setenv("SLURM_JOB_GPUS", ",".join(map(str, physical)))
     runtime_indices = physical if runtime_mode == "physical" else range(len(physical))
     monkeypatch.setenv("ROCR_VISIBLE_DEVICES", ",".join(map(str, runtime_indices)))
-    assert helper.devices(root) == "/dev/kfd" + "".join(
+    assert simulated(helper, root) == "/dev/kfd" + "".join(
         f",/dev/dri/renderD{128 + i}" for i in physical
     )
 
@@ -243,7 +245,7 @@ def test_hip_can_number_the_complete_ordered_rocr_selection(
         monkeypatch.setenv(key, mask)
     monkeypatch.setenv("ROCR_VISIBLE_DEVICES", rocr)
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", ",".join(map(str, range(len(physical)))))
-    assert helper.devices(root) == "/dev/kfd" + "".join(
+    assert simulated(helper, root) == "/dev/kfd" + "".join(
         f",/dev/dri/renderD{128 + i}" for i in physical
     )
 
@@ -271,7 +273,7 @@ def test_restricted_topology_keeps_cpu_nodes_out_of_gpu_order(
     )
     for key, mask in masks.items():
         monkeypatch.setenv(key, mask)
-    assert helper.devices(root) == "/dev/kfd,/dev/dri/renderD141,/dev/dri/renderD132"
+    assert simulated(helper, root) == "/dev/kfd,/dev/dri/renderD141,/dev/dri/renderD132"
 
 
 @pytest.mark.parametrize(
@@ -318,7 +320,7 @@ def test_restricted_topology_requires_exact_visible_allocation(
     for key, mask in masks.items():
         monkeypatch.setenv(key, mask)
     with pytest.raises(ValueError):
-        helper.devices(root)
+        simulated(helper, root)
 
 
 @pytest.mark.parametrize(
@@ -344,7 +346,7 @@ def test_hidden_node_still_requires_trustworthy_topology(
         props.symlink_to(nodes / "1/properties")
     deny_reads(monkeypatch, blocked)
     with pytest.raises(ValueError):
-        helper.devices(root)
+        simulated(helper, root)
 
 
 def test_restricted_topology_rechecks_visibility(topology, helper, monkeypatch):
@@ -361,7 +363,7 @@ def test_restricted_topology_rechecks_visibility(topology, helper, monkeypatch):
 
     monkeypatch.setattr(helper, "topology", unmask_after_discovery)
     with pytest.raises(ValueError, match="topology changed"):
-        helper.devices(root)
+        simulated(helper, root)
 
 
 @pytest.mark.parametrize("failure", ["read", "stat"])
@@ -381,7 +383,7 @@ def test_only_attribute_read_access_is_optional(topology, helper, monkeypatch, f
 
         monkeypatch.setattr(helper, "plain", restricted)
     with pytest.raises(PermissionError):
-        helper.devices(root)
+        simulated(helper, root)
 
 
 @pytest.mark.parametrize(
@@ -499,7 +501,7 @@ exit 125""",
     if mask is not None:
         executable(
             tmp_path / "allocated-devices",
-            f"exec {sys.executable} -I {HELPER} --fixture-root {topology[0]}",
+            f"exec {sys.executable} -IB {FIXTURE} {topology[0]}",
         )
     for key in MASKS:
         monkeypatch.delenv(key, raising=False)
@@ -627,3 +629,13 @@ def test_idle_check_reads_only_the_selected_gpu(topology, helper, case):
             helper.idle(sysfs, [132])
     else:
         assert helper.idle(sysfs, [132]) is (case in ("idle", "other"))
+
+
+def test_production_mapper_has_no_fixture_mode(topology):
+    result = subprocess.run(
+        [sys.executable, "-IB", HELPER, "--fixture-root", topology[0]],
+        env={"SLURM_JOB_GPUS": "0"},
+        capture_output=True,
+        timeout=5,
+    )
+    assert result.returncode == 2 and not result.stdout

@@ -181,7 +181,6 @@ def verify_models(meta, mounts=None, *, cache=None, proof=None):
 
 def model_key(item):
     identities_ = item.get("models", {})
-    require(not item.get("checkpoint") or identities_, "missing model provenance")
     require(
         all(
             isinstance(v, str) and re.fullmatch("[0-9a-f]{64}", v)

@@ -1,5 +1,6 @@
 """File identities and crash-safe publication on a POSIX store."""
 
+import errno
 import hashlib
 import io
 import json
@@ -13,6 +14,23 @@ from pathlib import Path
 
 class InvalidReceipt(OSError):
     """A file of the wrong type cannot be repaired by retrying a read."""
+
+
+def open_regular(path):
+    """Validate and read the same descriptor, including for removable scratch."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENXIO, errno.ENODEV, errno.EISDIR):
+            raise InvalidReceipt(f"invalid receipt type: {path.name}") from exc
+        raise
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise InvalidReceipt(f"invalid receipt type: {path.name}")
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 def has_receipt(path, *, directory=False):
@@ -65,7 +83,7 @@ def stream_digest(stream):
 
 
 def digest(path):
-    with Path(path).open("rb") as f:
+    with open_regular(Path(path)) as f:
         return stream_digest(f)
 
 

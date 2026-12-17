@@ -10,9 +10,9 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
-from conftest import git, local
+from conftest import git, local, prepare
 from perfctl import worker
-from perfctl.build import environment, inspect_bundle, prepare
+from perfctl.build import environment, inspect_bundle
 from perfctl.common import digest, read
 
 source = os.getenv("SIMOPUS_COLLECTION_SOURCE")

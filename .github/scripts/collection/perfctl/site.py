@@ -67,7 +67,12 @@ def scratch_report(scratch):
         return True
 
 
+BACKENDS = ("direct", "slurm")
+
+
 def check_site_options(config):
+    if "backend" in config:
+        require(config["backend"] in BACKENDS, "unknown scheduler")
     for key in ("slurm_gateway", "spur_adapter", "no_requeue"):
         require(key not in config, f"unsupported site setting: {key}")
 
@@ -78,7 +83,6 @@ class Site:
         self.config = config
         self.root = Path(config["root"]).resolve()
         self.backend = config["backend"]
-        require(self.backend in ("manual", "slurm", "direct"), "unknown scheduler")
 
     def prime(self):
         """Pre-hash reviewed replicas before a short controller call or allocation."""
@@ -147,10 +151,6 @@ class Site:
                 and intent["image"] in self.config.get("images", []),
                 "image not staged",
             )
-
-    def install(self, intent, stream):
-        self.check_approval(intent)
-        return install(self.bundle(intent), intent, stream, self.config)
 
     def check_placement(self, meta, part):
         container_options(self.config, measuring=True)
@@ -229,8 +229,19 @@ class Site:
 
     def request(self, action, payload, stream=None):
         """Use the same receipt protocol for local calls and the SSH gateway."""
-        if action == "install":
-            return self.install(payload, stream)
+        try:
+            return self._request(action, payload, stream)
+        except InvalidReceipt as exc:
+            if "attempt" not in payload:
+                raise
+            return dict(
+                state="FAILED",
+                attempt=payload["attempt"],
+                retryable=False,
+                reason=str(exc),
+            )
+
+    def _request(self, action, payload, stream):
         if action == "submit-bundle":
             require(stream is not None and "package" in payload, "missing package")
         elif action not in ("submit", "observe"):
@@ -283,7 +294,7 @@ class Site:
         if incoming is not None:
             # Verify the transfer before the site makes a placement decision.
             # No claim or native submission can precede atomic installation.
-            self.install(intent, incoming)
+            install(self.bundle(intent), intent, incoming, self.config)
         meta = self.describe(intent)
         require(
             meta["bundle"] == intent["bundle"]
@@ -527,7 +538,7 @@ class Site:
                     )
                 require(
                     not any(
-                        p.exists()
+                        has_receipt(p)
                         for p in (
                             folder / "perfdb.sqlite",
                             scratch / "snapshot.sqlite",
@@ -673,7 +684,8 @@ class Client:
         self.config = config
 
     def call(self, action, payload, path=None):
-        upload = action in ("install", "submit-bundle")
+        upload = action == "submit-bundle"
+        require(path is None or upload or action == "retrieve", "invalid transfer")
         if "ssh" not in self.config:
             site = Site(self.config)
             if upload:

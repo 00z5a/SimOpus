@@ -3,6 +3,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import urllib.request
 import uuid
 from pathlib import Path
@@ -13,9 +14,15 @@ from perfctl.common import digest, publish, require
 from perfctl.worker import execute
 
 
+OFFLINE = Path(__file__).with_name("offline.py")
+
+
 @pytest.fixture(autouse=True)
 def offline_commands(tmp_path, monkeypatch):
     """Fail on an incomplete test double, even on a configured submit host."""
+    from perfctl import site
+
+    monkeypatch.setattr(site, "BACKENDS", (*site.BACKENDS, "manual"))
     blocked = tmp_path / "offline-bin"
     blocked.mkdir()
     calls = blocked / "unexpected"
@@ -199,7 +206,8 @@ def gateway(cfg, site, tmp_path, monkeypatch, ssh):
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
     if ssh:
         executable(
-            tmp_path / "ssh", f"exec {sys.executable} -m perfctl serve {settings}"
+            tmp_path / "ssh",
+            f"exec {sys.executable} {OFFLINE} perfctl serve {settings}",
         )
         cfg["sites"]["test"] = {"ssh": "gateway", "nodes": site["nodes"]}
 
@@ -276,3 +284,18 @@ for src,dest,mode in mounts:
 os.execv(sys.executable,[sys.executable,*payload])
 RUNTIME""",
     )
+
+
+def prepare(source, output, **options):
+    """Run wheel integration tests through the same source capture as admission."""
+    from perfctl import build, revision
+
+    with tempfile.TemporaryDirectory() as tmp:
+        mirror = Path(tmp) / "git"
+        git(tmp, "init", "-q", "--bare", mirror)
+        git(mirror, "fetch", "-q", source, "HEAD:refs/heads/main")
+        pack = Path(tmp) / "source.pack"
+        record = revision.resolve(mirror, "main", capture=pack)
+        return build.prepare(
+            pack, output, captured=dict(record, recipe="a" * 64), **options
+        )

@@ -2,7 +2,9 @@
 
 import os
 import re
+import selectors
 import subprocess
+import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -149,3 +151,41 @@ def sandbox(settings, role):
     ]
     with managed(cmd):
         subprocess.run(cmd, check=True, timeout=timeout - 35)
+
+
+def bounded_run(cmd, *, timeout, tail_size, reply=None, limit=0, **options):
+    """Stream a bounded binary reply to disk and keep a fixed diagnostic tail."""
+    deadline = time.monotonic() + timeout
+    tail = bytearray()
+    stderr = subprocess.PIPE if reply is not None else subprocess.STDOUT
+    with (
+        subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=stderr, **options) as proc,
+        selectors.DefaultSelector() as streams,
+    ):
+        try:
+            streams.register(proc.stdout, selectors.EVENT_READ, reply)
+            if proc.stderr:
+                streams.register(proc.stderr, selectors.EVENT_READ)
+            while streams.get_map():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not (events := streams.select(remaining)):
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                for key, _ in events:
+                    block = os.read(key.fd, 65536)
+                    if not block:
+                        streams.unregister(key.fileobj)
+                    elif key.data is None:
+                        tail.extend(block)
+                        del tail[:-tail_size]
+                    else:
+                        limit -= len(block)
+                        # Drain excess bytes until the sandbox has removed its container.
+                        if limit >= 0:
+                            key.data.write(block)
+            code = proc.wait(timeout=max(0, deadline - time.monotonic()))
+            if limit < 0:
+                raise ValueError("isolated reply exceeds size limit")
+            return code, bytes(tail)
+        finally:
+            if proc.poll() is None:
+                proc.kill()

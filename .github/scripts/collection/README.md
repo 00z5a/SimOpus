@@ -2,8 +2,28 @@
 
 The daemon pins a SimOpus source revision, builds a collection bundle, schedules
 its tasks and keeps each verified PerfDB until delivery. The client talks to
-the daemon over a Unix socket. Access to that socket grants control over the
-queue. Restrict it to trusted clients.
+the daemon over a Unix socket.
+
+## Trust and access
+
+The socket's filesystem permissions are the only access control. A job
+that can open the socket can perform every operation on every request,
+including fetching results and cancelling someone else's collection.
+Keep the socket in a private directory. The `trusted_repositories` check
+is advisory because the client supplies the repository ID and run metadata.
+
+The daemon accepts any branch or tag of the configured source repository.
+It checks that a full commit ID is reachable from the specified ref.
+Commits found only on a fork or a pull request ref cannot be collected.
+Review which branches can run code and who can download the resulting
+artifacts. Collection manifests include site, node and job identifiers.
+
+Runner labels select machines. Anyone who can run a workflow targeting a
+label can use the corresponding socket. A public repository relies on the
+approval of workflows from outside contributors. Inspect the proposed
+workflow and every action it invokes before approving it. Use a fresh
+isolated environment per job and keep the runner registration keys out of
+the job's reach.
 
 ## Install
 
@@ -27,7 +47,6 @@ a restricted `gateway` command. Declare allowed `nodes`, supported `features`
 (`direct` inputs and optional batch `resources`), and `max_in_flight`.
 Use `profiles` for approved recipes, `defaults` for GPU, framework, image
 and retry policy, and `trusted_repositories` for numeric workflow origin IDs.
-Origin metadata alone cannot authenticate a socket client.
 
 Configure `isolation.builder` and `isolation.merger` as argument arrays for
 offline sandboxes. Run `simopus-collection-daemon site builder SETTINGS` or
@@ -60,24 +79,28 @@ A forced SSH command should accept only the configured gateway name and run
 or `slurm`, with absolute `root`, `scratch` and `worker` paths. Set `gpu`,
 `gpu_count`, `images` (approved digests), `runtime` (Docker or Podman),
 `profiles` and `direct_inputs`. A dedicated direct site sets `isolated` to
-true and specifies `direct_node` and `devices`. Recovery uses `runtime` unless `verification_runtime` overrides it.
-A shared direct site sets it
-to false and supplies a single GPU, Docker and an absolute `idle_check`
+true and specifies `direct_node` and `devices`. Recovery uses `runtime`
+unless `verification_runtime` overrides it.
+
+A shared direct site sets `isolated` to false and supplies a single GPU, Docker and an absolute `idle_check`
 executable. It receives the device paths and exits 0 for idle, 1 for busy,
 or another code on failure. The supplied `allocated-devices.py` also serves
 as `idle_check` on ROCm hosts. With device arguments it samples the selected
 GPUs three times and rejects engine activity, KFD queues, per-process VRAM
 use or at least 1 GiB of unexplained VRAM. The check is observational and
 cannot reserve a shared GPU. Slurm workers can use the same setting after
-allocation. For Slurm, configure `account`, `partition`,
-optional `reservation`, `minutes`, `mem` and `cpus_per_task`. Enable
-`scontrol_status` when accounting omits completed jobs. Set `limits.tmpfs` for the writable temporary directory on the read-only
+allocation.
+
+For Slurm, configure `account`, `partition`, optional `reservation`, `minutes`, `mem` and `cpus_per_task`. Enable
+`scontrol_status` when accounting omits completed jobs.
+
+Set `limits.tmpfs` for the writable temporary directory on the read-only
 root. Direct sites and Docker sandboxes also accept `limits.cpus`,
 `limits.memory` and `limits.pids`. Defaults are 8 CPUs, 32 GiB and 1024
 processes with a 12 GiB tmpfs. Direct `minutes` defaults to 15 and limits
-each worker step. Use scheduler CPU and memory limits on batch sites.
-Mount only approved inputs,
-the attempt workspace and the devices assigned to the measurement.
+each worker step. Verification also has a two-minute cap. Use scheduler
+CPU and memory limits on batch sites. Mount only approved inputs, the
+attempt workspace and the devices assigned to the measurement.
 
 ## Workflows and environment
 

@@ -1,5 +1,6 @@
 """One isolated allocation. The scheduler never needs the controller to finish."""
 
+import io
 import json
 import os
 import re
@@ -11,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from .batch import cpu_set, host_cpu_count, rocm_device_count
@@ -21,14 +22,18 @@ from .common import (
     has_receipt,
     digest,
     name,
+    open_regular,
     publish,
     read,
     require,
     sync,
 )
-from .containers import identity, managed, resource_limits
+from .containers import bounded_run, identity, managed, resource_limits
+from .delivery import MAX_DATABASE, MAX_INPUT
 from .models import fingerprint, inputs, verify_models
 
+LOG_LIMIT = 1 << 20
+VERIFY_TIMEOUT = 120
 CONTAINER_ROOT = Path("/perfctl/bundle")
 CONTAINER_WORK = Path("/perfctl/work")
 HOST_BOUND = ".perfctl-host-bound"
@@ -148,15 +153,34 @@ def binding_verified(work):
         return False
 
 
-def database(path):
-    require(path.is_file() and not path.is_symlink(), "expected a private SQLite file")
-    # SQLite may open sidecars even for a read-only handle. These can come
-    # from the writable scratch directory of the code under test.
-    for suffix in ("-wal", "-shm", "-journal"):
-        has_receipt(path.with_name(path.name + suffix))
-    con = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
-    con.execute("PRAGMA trusted_schema=OFF")
-    return closing(con)
+SQL_SECONDS = 30
+
+
+@contextmanager
+def database(path, *, sealed=True):
+    """Only the host's disposable copy may need to replay a WAL."""
+    require(has_receipt(path), "missing SQLite database")
+    uri = path.resolve().as_uri() + "?mode=ro" + ("&immutable=1" if sealed else "")
+    with closing(sqlite3.connect(uri, uri=True)) as con:
+        deadline = time.monotonic() + SQL_SECONDS
+        con.set_progress_handler(lambda: time.monotonic() >= deadline, 10000)
+        try:
+            con.execute("PRAGMA trusted_schema=OFF")
+            con.execute("PRAGMA query_only=ON")
+            tables = {
+                name
+                for _, name, kind, *_ in con.execute("PRAGMA main.table_list")
+                if kind == "table"
+            }
+            if not {"run", "invocation", "stack"} <= tables:
+                raise InvalidReceipt(
+                    "expected ordinary tables for run, invocation and stack"
+                )
+            yield con
+        except sqlite3.Error as exc:
+            if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
+                raise InvalidReceipt("SQLite query limit exceeded") from exc
+            raise
 
 
 def validate(path, meta, job, spec, result):
@@ -491,22 +515,73 @@ def collect(cmd, env, work, dest, seconds):
 
 
 def save_stderr(work, dest):
-    """Copy diagnostics from a single regular-file descriptor after recording failure."""
-
-    def open_log(path, flags):
-        return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
-
+    """Copy diagnostics only after recording failure."""
     try:
         target = dest / "stderr"
         if os.path.lexists(target):
             return
-        with open(work / "stderr", "rb", opener=open_log) as source:
-            info = os.fstat(source.fileno())
-            if stat.S_ISREG(info.st_mode) and info.st_size:
-                publish(target, source)
+        with open_regular(work / "stderr") as source:
+            size = os.fstat(source.fileno()).st_size
+            if size:
+                source.seek(max(0, size - LOG_LIMIT))
+                publish(target, io.BytesIO(source.read(LOG_LIMIT)))
     except (OSError, ValueError):
         # Missing or conflicting diagnostics must never change the retry policy.
         pass
+
+
+def receipt_bytes(path):
+    with open_regular(path) as stream:
+        data = stream.read(MAX_INPUT + 1)
+        if len(data) > MAX_INPUT:
+            raise InvalidReceipt(f"receipt exceeds size limit: {path.name}")
+        return data
+
+
+def receipt_json(path):
+    return json.loads(receipt_bytes(path))
+
+
+def copy_database(source, target, remaining):
+    with target.open("xb") as out:
+        while block := source.read(min(1 << 20, remaining + 1)):
+            remaining -= len(block)
+            if remaining < 0:
+                raise InvalidReceipt("database exceeds size limit")
+            out.write(block)
+    return remaining
+
+
+def private_snapshot(work, folder):
+    """Keep SQLite, its sidecars and backup writes outside collector scratch."""
+    snapshot = folder / "snapshot.sqlite"
+    for filename in ("snapshot.sqlite", "perfdb.sqlite"):
+        source = work / filename
+        try:
+            stream = open_regular(source)
+        except FileNotFoundError:
+            continue
+        with stream:
+            remaining = copy_database(stream, folder / filename, MAX_DATABASE)
+        if filename == "snapshot.sqlite":
+            return snapshot
+        # Include committed WAL pages from a collector that exited without a checkpoint.
+        for suffix in ("-wal", "-shm", "-journal"):
+            try:
+                sidecar = open_regular(work / (filename + suffix))
+            except FileNotFoundError:
+                continue
+            with sidecar:
+                remaining = copy_database(
+                    sidecar, folder / (filename + suffix), remaining
+                )
+        with (
+            database(folder / filename, sealed=False) as db,
+            closing(sqlite3.connect(snapshot)) as copy,
+        ):
+            db.backup(copy)
+        return snapshot
+    return None
 
 
 def needs_model_check(dest, work):
@@ -543,7 +618,7 @@ def collector_receipt(dest, work, intent):
                 "missing verified collector receipt",
             )
             return None
-    record = read(path)
+    record = receipt_json(path)
     require(
         isinstance(record, dict)
         and record.keys() == {"attempt", "bundle", "result", "model_proof"}
@@ -753,11 +828,9 @@ def _execute(
             if not has_receipt(work / "stdout"):
                 return fail("missing CLI result")
             try:
-                with (work / "stdout").open("rb") as stream:
-                    last = None
-                    for last in stream:
-                        pass
-                result = json.loads(last or b"")
+                result = json.loads(
+                    receipt_bytes(work / "stdout").rstrip(b"\n").rpartition(b"\n")[2]
+                )
                 require(successful_report(result), "invalid CLI result")
             except ValueError:
                 return fail("invalid CLI result")
@@ -785,25 +858,16 @@ def _execute(
                 has_receipt(fallback)
                 publish(fallback, receipt or result)
                 raise
-        result = result or read(work / "result.json")
+        result = result or receipt_json(work / "result.json")
         if not receipt and not transfer.exists():
             publish(transfer, {"result": result})
         if not path.exists():
-            # SQLite backup includes any committed WAL pages after the CLI closes.
-            snapshot = work / "snapshot.sqlite"
-            if not has_receipt(snapshot):
-                if not has_receipt(work / "perfdb.sqlite"):
+            with tempfile.TemporaryDirectory(dir=dest) as tmp:
+                snapshot = private_snapshot(work, Path(tmp))
+                if snapshot is None:
                     return {"state": "STAGED", "reason": "missing measurement copy"}
-                with tempfile.TemporaryDirectory(dir=work) as tmp:
-                    backup = Path(tmp) / "backup.sqlite"
-                    with (
-                        database(work / "perfdb.sqlite") as db,
-                        closing(sqlite3.connect(backup)) as copy,
-                    ):
-                        db.backup(copy)
-                    backup.rename(snapshot)
-            publish(dest / "copy.json", {"digest": digest(snapshot)})
-            publish(path, snapshot)
+                publish(dest / "copy.json", {"digest": digest(snapshot)})
+                publish(path, snapshot)
 
     if not path.is_file():
         return {"state": "STAGED", "reason": "missing measurement copy"}
@@ -863,17 +927,22 @@ def _execute(
             args.append(str(job))
         cmd, env = command(root, folder, meta, args)
         with managed(cmd, env):
-            proc = subprocess.run(
-                cmd,
-                cwd=folder,
-                env=env,
-                capture_output=True,
-                check=False,
-                timeout=wall_time(site),
-            )
-        if proc.returncode:
-            (dest / "coverage.log").write_bytes(proc.stdout + proc.stderr)
-            if proc.returncode == 3:
+            try:
+                code, log = bounded_run(
+                    cmd,
+                    cwd=folder,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    tail_size=LOG_LIMIT,
+                    timeout=min(wall_time(site) or VERIFY_TIMEOUT, VERIFY_TIMEOUT),
+                )
+            except subprocess.TimeoutExpired:
+                code, log = None, b""
+        if code is None:
+            return fail("coverage verifier timed out", retryable=False)
+        if code:
+            (dest / "coverage.log").write_bytes(log)
+            if code == 3:
                 return fail("coverage check failed, see site coverage.log")
             raise RuntimeError("verifier unavailable, resume staged validation")
     marker = dict(

@@ -14,6 +14,7 @@ from .build import InputError, describe_bundle, inspect_bundle, prepare
 from .common import digest, encode, name, require, sha, sync
 from .models import fingerprint, identities, verify_models
 
+MAX_HEADER = 1 << 20
 MAX_ARCHIVE = 2 << 30
 MAX_INPUT = 16 << 20
 MAX_DATABASE = 64 << 30
@@ -22,7 +23,7 @@ INPUT_SUFFIXES = {"config": (".yaml", ".yml", ".json"), "plan": (".json",)}
 
 
 def header(stream):
-    line = stream.readline(1 << 20)
+    line = stream.readline(MAX_HEADER)
     require(line.endswith(b"\n"), "invalid transfer header")
     return json.loads(line)
 

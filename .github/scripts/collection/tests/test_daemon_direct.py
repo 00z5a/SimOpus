@@ -12,7 +12,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
-from conftest import git
+from conftest import git, prepare
 from perfctl.common import digest
 from perfctl.site import Site
 from test_upstream import cpu_samples
@@ -146,7 +146,7 @@ def test_flash_family_becomes_twelve_tasks_and_one_merged_delivery(
     import shutil
 
     from perfctl import worker
-    from perfctl.build import inspect_bundle, prepare
+    from perfctl.build import inspect_bundle
     from perfctl.common import publish
     from perfctl.delivery import pack_bundle
     from test_upstream import run_helper

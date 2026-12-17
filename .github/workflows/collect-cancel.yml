@@ -3,7 +3,7 @@
 # withdraws the work itself.
 name: Collect cancel
 on:
-  workflow_call:
+  workflow_dispatch:
     inputs:
       request:
         description: Request ID to cancel

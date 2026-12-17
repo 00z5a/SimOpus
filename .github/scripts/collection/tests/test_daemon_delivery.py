@@ -21,7 +21,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
-from conftest import container_site
+from conftest import OFFLINE, container_site
 from perfctl.common import digest, read
 from perfctl.site import Site
 from simopus_collection_daemon import client, store
@@ -87,7 +87,6 @@ shutil.rmtree(work)
 answer = dict(
     inputs=spec["inputs"],
     revision=spec["inputs"][0]["revision"],
-    parent=None,
     digest=hashlib.sha256(merged).hexdigest(),
     size=len(merged),
 )
@@ -361,6 +360,11 @@ def test_several_tasks_are_merged_by_the_isolated_merger(
         )
     ]
     gemm, prompts = task(daemon), task(daemon, name="prompts")
+    assert "parent" not in delivered["merge"]
+    for item in delivered["merge"]["inputs"]:
+        assert not {"lane", "control", "checkpoint"} & item.keys()
+        for key in ("revision", "ref", "tip"):
+            assert item[key] == delivered[key]
     # The merger's own record says which accepted results went in.
     assert [
         (item["part"], item["attempt"], item["site"], item["digest"])
@@ -1040,7 +1044,7 @@ def test_service_stops_cleanly_and_a_killed_one_is_replaced(station, sock, tmp_p
     def serve():
         log = (tmp_path / f"service-{len(services)}.log").open("wb")
         service = subprocess.Popen(
-            [sys.executable, "-m", "simopus_collection_daemon", "serve"]
+            [sys.executable, OFFLINE, "simopus_collection_daemon", "serve"]
             + ["--config", str(tmp_path / "daemon.json")],
             stdout=log,
             stderr=log,

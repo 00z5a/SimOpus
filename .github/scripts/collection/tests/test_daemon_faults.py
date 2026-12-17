@@ -16,7 +16,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
-from conftest import container_site, fake_runtime, executable
+from conftest import OFFLINE, container_site, fake_runtime, executable
 from perfctl import worker
 from perfctl.common import digest, publish, read
 from perfctl.site import Client, Site
@@ -150,10 +150,11 @@ echo "$job\"""",
         )
         executable(
             root / "sacct",
+            f'echo "$*" >> {root}/sacct.calls\n'
             f"[ ! -e {root}/sacct.down ] || exit 1\n"
             f"cat {root}/jobs/* 2>/dev/null || true",
         )
-        executable(root / "squeue", "exit 0")
+        executable(root / "squeue", f'echo "$*" >> {root}/squeue.calls')
         executable(
             root / "scancel",
             f"""echo "$1" >> {root}/scancel.calls
@@ -934,7 +935,7 @@ def gateway(site, tmp_path, monkeypatch):
     executable(
         tmp_path / "gateway" / "ssh",
         f"[ ! -e {down} ] || exit 255\n"
-        f"exec {sys.executable} -m perfctl serve {settings}",
+        f"exec {sys.executable} {OFFLINE} perfctl serve {settings}",
     )
     monkeypatch.setenv(
         "PATH", f"{tmp_path / 'gateway'}{os.pathsep}{os.environ['PATH']}"
@@ -1069,8 +1070,13 @@ def test_attempt_the_site_cannot_read_does_not_stall_its_site(
     Site(site).work(later["attempt"])
     for _ in range(3):
         daemon.round()
-    stuck = task(daemon)
-    assert (stuck["status"], stuck["attempts"], stuck["remaining"]) == ("UNKNOWN", 1, 1)
+    failed = task(daemon)
+    assert (failed["status"], failed["attempts"], failed["remaining"]) == (
+        "NEEDS_ATTENTION",
+        1,
+        1,
+    )
+    assert "claimed" in failed["reason"]
     # The other request used the same site and must not wait for this one.
     assert daemon.handler.status("r2")["status"] == "READY"
 
@@ -1140,3 +1146,111 @@ def test_malformed_snapshot_ends_in_operator_attention(station, tmp_path, bad_ty
     assert daemon.handler.status("r1")["status"] == "NEEDS_ATTENTION"
     assert read(folder / "failed.json")["retryable"] is False
     assert (work / "perfdb.sqlite").exists()
+
+
+def test_restart_recovers_job_by_name_and_cancels_that_job(
+    station, tmp_path, monkeypatch
+):
+    import perfctl.site as gateway
+
+    start, site, *_ = station
+    queue = Slurm(tmp_path / "slurm", monkeypatch)
+    site = queue.site(site)
+    daemon = start(sites={"test": site})
+    daemon.handler.submit(TINY | {"request": "r1", "retries": 2})
+
+    def lost_receipt(path, value):
+        if path.name == "job.json":
+            raise OSError("lost the scheduler receipt")
+        publish(path, value)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gateway, "publish", lost_receipt)
+        daemon.round()
+    before = task(daemon)
+    aid = before["attempt"]
+    folder = Site(site).folder(aid)
+    intent = read(folder / "intent.json")
+    assert not (folder / "job.json").exists()
+    assert (
+        before["status"],
+        before["job"],
+        before["attempts"],
+        before["remaining"],
+    ) == ("UNKNOWN", None, 1, 2)
+    daemon.store.close()
+    daemon = start(sites={"test": site})
+    daemon.round()
+    found = task(daemon)
+    assert (
+        found["status"],
+        found["attempt"],
+        found["job"],
+        found["attempts"],
+        found["remaining"],
+    ) == ("QUEUED", aid, "300", 1, 2)
+    assert read(folder / "job.json") == "300"
+    prefix = "-X -n -P -o JobIDRaw,Comment,State"
+    assert queue.calls("sacct") == [
+        f"{prefix} --name pc-{aid} --starttime {intent['submitted']}"
+    ]
+    assert queue.calls("squeue") == []
+    daemon.handler.cancel("r1")
+    for _ in range(3):
+        daemon.round()
+    after = task(daemon)
+    assert (after["status"], after["attempts"], after["remaining"]) == (
+        "CANCELLED",
+        1,
+        2,
+    )
+    assert queue.calls("scancel") == ["300"]
+    assert queue.calls("sbatch") == [
+        f"--parsable --no-requeue --export=NONE --chdir=/ --job-name=pc-{aid} --comment=perfctl-{aid} --nodes=1 --ntasks=1 --gpus=1 /fake-worker {aid}"
+    ]
+    assert queue.calls("squeue") == [f"--noheader --name=pc-{aid} --format=%i|%k|%T"]
+
+
+def test_restart_after_transfer_marker_failure_and_loss_of_allocation_scratch(
+    station, tmp_path, monkeypatch
+):
+    start, site, *_ = station
+    queue = Slurm(tmp_path / "slurm", monkeypatch)
+    site = dict(queue.site(site), scratch_lifetime="allocation")
+    daemon = start(sites={"test": site})
+    daemon.handler.submit(TINY | {"request": "r1", "retries": 2})
+    daemon.round()
+    aid = task(daemon)["attempt"]
+    gate = Site(site)
+    folder = gate.folder(aid)
+    work = Path(site["scratch"]) / aid
+
+    def lost_marker(path, value):
+        if path == folder / "transfer":
+            raise OSError("unavailable transfer storage")
+        publish(path, value)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(worker, "publish", lost_marker)
+        with pytest.raises(OSError, match="transfer storage"):
+            gate.work(aid)
+    assert not (folder / "transfer").exists() and (work / "result.json").is_file()
+    daemon.round()
+    assert task(daemon)["status"] == "STAGED" and (folder / "staged.json").is_file()
+    daemon.store.close()
+    shutil.rmtree(work)
+    queue.set(300, "COMPLETED")
+    daemon = start(sites={"test": site})
+    for _ in range(3):
+        daemon.round()
+    after = task(daemon)
+    assert (after["status"], after["attempts"], after["remaining"]) == (
+        "NEEDS_ATTENTION",
+        1,
+        2,
+    )
+    assert after["reason"] == "missing collector report"
+    assert folders(site) == [aid] and not read(folder / "failed.json")["retryable"]
+    assert len(queue.calls("sbatch")) == 1 and queue.calls("scancel") == []
+    assert queue.calls("sacct") == ["-X -n -P -o JobIDRaw,Comment,State -j 300"] * 2
+    assert queue.calls("squeue") == [f"--noheader --name=pc-{aid} --format=%i|%k|%T"]

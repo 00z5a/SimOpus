@@ -5,7 +5,8 @@ import os
 from pathlib import Path
 
 import pytest
-from perfctl.build import inspect_bundle, prepare
+from conftest import prepare
+from perfctl.build import inspect_bundle
 from perfctl.common import read
 from perfctl.site import Site
 
