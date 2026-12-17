@@ -1,0 +1,14 @@
+name: Collection validation
+on:
+  push:
+    branches: [ci/collection-daemon-live]
+permissions:
+  contents: read
+jobs:
+  measure:
+    uses: ./.github/workflows/collect.yml
+    with:
+      config: .github/scripts/collection/gemm.yaml
+      simopus_revision: 'bb3b8a80fde8f7a237b1d714d0548fd1925194e4'
+      simopus_ref: ci/collection-daemon
+      retries: '0'

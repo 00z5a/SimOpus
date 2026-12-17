@@ -1,8 +1,6 @@
 name: Collection tests
 
 on:
-  push:
-    branches: [ci/collection-daemon-live]
   pull_request:
     paths:
       - .github/scripts/collection/**
