@@ -1,0 +1,39 @@
+# Cancel a collection of the SimOpus Collection Daemon. Cancelling a run of the
+# Collect workflow only stops waiting. This workflow is the explicit action that
+# withdraws the work itself.
+name: Collect cancel
+on:
+  workflow_dispatch:
+    inputs:
+      request:
+        description: Request ID to cancel
+        type: string
+        required: true
+      task:
+        description: Cancel only this task's active attempt, empty cancels the whole request
+        type: string
+      attempt:
+        description: ID of that active attempt, required with task
+        type: string
+permissions: {}
+defaults:
+  run:
+    shell: bash
+jobs:
+  cancel:
+    runs-on: [collect-short]
+    timeout-minutes: 10
+    steps:
+      - name: Cancel the request or one attempt
+        env:
+          REQUEST: ${{ inputs.request }}
+          TASK: ${{ inputs.task }}
+          ATTEMPT: ${{ inputs.attempt }}
+        run: |
+          set -euo pipefail
+          args=("$REQUEST")
+          if [ -n "$TASK" ] || [ -n "$ATTEMPT" ]; then
+            args+=(--task "$TASK" --attempt "$ATTEMPT")
+          fi
+          simopus-collection-daemon cancel "${args[@]}"
+          simopus-collection-daemon status "$REQUEST"
