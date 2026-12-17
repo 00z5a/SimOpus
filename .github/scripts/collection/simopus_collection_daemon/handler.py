@@ -234,7 +234,6 @@ class Handler:
             routes=routes,
             retries=given.get("retries", cfg["defaults"]["retries"]),
             resources=given.get("resources", {}),
-            lane="development",
         )
         if profile is not None:
             require(

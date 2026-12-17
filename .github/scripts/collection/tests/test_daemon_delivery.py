@@ -87,7 +87,6 @@ shutil.rmtree(work)
 answer = dict(
     inputs=spec["inputs"],
     revision=spec["inputs"][0]["revision"],
-    parent=None,
     digest=hashlib.sha256(merged).hexdigest(),
     size=len(merged),
 )
@@ -361,6 +360,11 @@ def test_several_tasks_are_merged_by_the_isolated_merger(
         )
     ]
     gemm, prompts = task(daemon), task(daemon, name="prompts")
+    assert "parent" not in delivered["merge"]
+    for item in delivered["merge"]["inputs"]:
+        assert not {"lane", "control", "checkpoint"} & item.keys()
+        for key in ("revision", "ref", "tip"):
+            assert item[key] == delivered[key]
     # The merger's own record says which accepted results went in.
     assert [
         (item["part"], item["attempt"], item["site"], item["digest"])

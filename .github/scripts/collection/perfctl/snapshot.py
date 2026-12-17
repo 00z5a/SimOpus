@@ -14,7 +14,7 @@ from .common import digest, require, sync
 from .models import fingerprint, model_key
 from .worker import database
 
-IDENTITY = ("source", "revision", "gpu", "framework", "image", "lane")
+IDENTITY = ("source", "revision", "gpu", "framework", "image")
 
 
 def check(inputs):
@@ -117,7 +117,6 @@ def merge(bundle, staged, output, inputs):
             os.fsync(f.fileno())
         manifest = dict(
             inputs=inputs,
-            parent=None,
             merger=digest(script),
             revision=meta["revision"],
             digest=digest(path),
