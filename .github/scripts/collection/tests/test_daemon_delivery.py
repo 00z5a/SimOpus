@@ -21,6 +21,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
+from conftest import container_site
 from perfctl.common import digest, read
 from perfctl.site import Site
 from simopus_collection_daemon import client, store
@@ -809,6 +810,7 @@ def test_command_line_reports_failures_and_carries_operator_actions(
     station, sock, tmp_path, monkeypatch, capsys
 ):
     start, site, *_ = station
+    container_site(site)
     host = second_site(site, tmp_path)
     queue = Slurm(tmp_path / "slurm", monkeypatch)
     site = queue.site(site)
