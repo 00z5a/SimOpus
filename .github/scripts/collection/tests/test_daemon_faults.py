@@ -16,7 +16,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
-from conftest import container_site, fake_runtime, executable
+from conftest import OFFLINE, container_site, fake_runtime, executable
 from perfctl import worker
 from perfctl.common import digest, publish, read
 from perfctl.site import Client, Site
@@ -934,7 +934,7 @@ def gateway(site, tmp_path, monkeypatch):
     executable(
         tmp_path / "gateway" / "ssh",
         f"[ ! -e {down} ] || exit 255\n"
-        f"exec {sys.executable} -m perfctl serve {settings}",
+        f"exec {sys.executable} {OFFLINE} perfctl serve {settings}",
     )
     monkeypatch.setenv(
         "PATH", f"{tmp_path / 'gateway'}{os.pathsep}{os.environ['PATH']}"

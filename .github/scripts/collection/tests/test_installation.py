@@ -43,3 +43,15 @@ def test_standalone_entry_point(tmp_path, arguments):
         "work" if arguments == ["site"] else arguments[-1] if arguments else "submit"
     ) in result.stdout
     assert not list(release.rglob("*.pyc"))
+
+
+def test_installed_site_refuses_the_offline_scheduler(tmp_path):
+    import json
+
+    command = Path(__file__).resolve().parents[1] / "simopus-collection-daemon"
+    settings = tmp_path / "site.json"
+    settings.write_text(json.dumps(dict(root=str(tmp_path), backend="manual")))
+    result = subprocess.run(
+        [command, "site", "prime-models", settings], text=True, capture_output=True
+    )
+    assert result.returncode != 0 and "unknown scheduler" in result.stderr

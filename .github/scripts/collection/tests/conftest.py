@@ -14,9 +14,15 @@ from perfctl.common import digest, publish, require
 from perfctl.worker import execute
 
 
+OFFLINE = Path(__file__).with_name("offline.py")
+
+
 @pytest.fixture(autouse=True)
 def offline_commands(tmp_path, monkeypatch):
     """Fail on an incomplete test double, even on a configured submit host."""
+    from perfctl import site
+
+    monkeypatch.setattr(site, "BACKENDS", (*site.BACKENDS, "manual"))
     blocked = tmp_path / "offline-bin"
     blocked.mkdir()
     calls = blocked / "unexpected"
@@ -200,7 +206,8 @@ def gateway(cfg, site, tmp_path, monkeypatch, ssh):
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
     if ssh:
         executable(
-            tmp_path / "ssh", f"exec {sys.executable} -m perfctl serve {settings}"
+            tmp_path / "ssh",
+            f"exec {sys.executable} {OFFLINE} perfctl serve {settings}",
         )
         cfg["sites"]["test"] = {"ssh": "gateway", "nodes": site["nodes"]}
 

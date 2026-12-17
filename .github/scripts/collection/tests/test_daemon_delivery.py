@@ -21,7 +21,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
-from conftest import container_site
+from conftest import OFFLINE, container_site
 from perfctl.common import digest, read
 from perfctl.site import Site
 from simopus_collection_daemon import client, store
@@ -1040,7 +1040,7 @@ def test_service_stops_cleanly_and_a_killed_one_is_replaced(station, sock, tmp_p
     def serve():
         log = (tmp_path / f"service-{len(services)}.log").open("wb")
         service = subprocess.Popen(
-            [sys.executable, "-m", "simopus_collection_daemon", "serve"]
+            [sys.executable, OFFLINE, "simopus_collection_daemon", "serve"]
             + ["--config", str(tmp_path / "daemon.json")],
             stdout=log,
             stderr=log,

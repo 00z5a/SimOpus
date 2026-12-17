@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 import pytest
-from conftest import executable, staged
+from conftest import OFFLINE, executable, staged
 from perfctl.common import encode
 from perfctl.site import Client
 from simopus_collection_daemon.config import Sites
@@ -103,7 +103,7 @@ def test_shared_login_keeps_attempts_in_separate_roots(lab, tmp_path, monkeypatc
         "  perfctl-site-primary) file=primary ;;\n"
         "  *) exit 97 ;;\n"
         "esac\n"
-        f'exec "{sys.executable}" -m perfctl serve "{tmp_path}/$file"',
+        f'exec "{sys.executable}" {OFFLINE} perfctl serve "{tmp_path}/$file"',
     )
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
     cfg["sites"] = {

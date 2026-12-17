@@ -67,7 +67,12 @@ def scratch_report(scratch):
         return True
 
 
+BACKENDS = ("direct", "slurm")
+
+
 def check_site_options(config):
+    if "backend" in config:
+        require(config["backend"] in BACKENDS, "unknown scheduler")
     for key in ("slurm_gateway", "spur_adapter", "no_requeue"):
         require(key not in config, f"unsupported site setting: {key}")
 
@@ -78,7 +83,6 @@ class Site:
         self.config = config
         self.root = Path(config["root"]).resolve()
         self.backend = config["backend"]
-        require(self.backend in ("manual", "slurm", "direct"), "unknown scheduler")
 
     def prime(self):
         """Pre-hash reviewed replicas before a short controller call or allocation."""

@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from conftest import git
+from conftest import OFFLINE, git
 from perfctl.common import digest
 from perfctl.revision import resolve
 
@@ -51,7 +51,9 @@ def test_bundle_install_is_atomic_over_ssh(lab, tmp_path, monkeypatch):
     mirror = dict(site, root=str(tmp_path / "second"))
     settings = tmp_path / "site.json"
     settings.write_text(json.dumps(mirror))
-    executable(tmp_path / "ssh", f"exec {sys.executable} -m perfctl serve {settings}")
+    executable(
+        tmp_path / "ssh", f"exec {sys.executable} {OFFLINE} perfctl serve {settings}"
+    )
     monkeypatch.setenv("PATH", str(tmp_path) + ":" + os.environ["PATH"])
     c = Client({"ssh": "second"})
     broken = tmp_path / "truncated"
