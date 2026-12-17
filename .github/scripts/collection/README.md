@@ -77,6 +77,10 @@ directory. Link `allocated-devices` there to `current/allocated-devices.py`
 for ROCm Slurm allocations. The launcher adds the site's trusted `bin`
 directory to the front of the worker's search path for runtime policy.
 
+Docker sites and sandboxes require Docker CLI 20.10.0 or later. Its
+[`rm --force` command](https://github.com/docker/cli/commit/9a071a993a)
+succeeds even when automatic removal has already deleted the container.
+
 For an offline Docker example, set each isolation command to
 `["simopus-collection-daemon", "site", "sandbox", "sandbox.json", "builder"]`,
 using `merger` as the final argument for the other command. Set an isolation
