@@ -58,7 +58,7 @@ if [ "$1" = wait ] && [ -n "$ANSWER" ]; then
     echo "status=$ANSWER" >> "$GITHUB_OUTPUT"
 fi
 if [ "$1" = fetch ]; then
-    mkdir "$4" && echo data > "$4/perfdb.sqlite" && echo '{}' > "$4/manifest.json"
+    mkdir "$3" && echo data > "$3/perfdb.sqlite" && echo '{}' > "$3/manifest.json"
 fi
 exit "${EXIT:-0}"
 """
@@ -259,7 +259,9 @@ def test_cancel_runs_only_on_the_short_runner_and_requires_explicit_dispatch():
     )
     assert "${{" not in commands
     assert 'simopus-collection-daemon cancel "${args[@]}"' in commands
-    assert 'simopus-collection-daemon status "$SIMOPUS_COLLECTION_REQUEST"' in commands
+    assert (
+        'simopus-collection-daemon status -- "$SIMOPUS_COLLECTION_REQUEST"' in commands
+    )
 
 
 def test_collect_workflow_only_submits_waits_and_saves():
@@ -347,8 +349,8 @@ def test_collect_workflow_chains_three_waits_and_saves_a_ready_request():
         "\n          SIMOPUS_COLLECTION_ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}"
     )
     assert script(confirm) == (
-        'simopus-collection-daemon confirm "$SIMOPUS_COLLECTION_REQUEST" --artifact "$SIMOPUS_COLLECTION_ARTIFACT"'
-        ' --artifact-id "$SIMOPUS_COLLECTION_ARTIFACT_ID" --artifact-url "$SIMOPUS_COLLECTION_ARTIFACT_URL"'
+        'simopus-collection-daemon confirm --artifact "$SIMOPUS_COLLECTION_ARTIFACT"'
+        ' --artifact-id "$SIMOPUS_COLLECTION_ARTIFACT_ID" --artifact-url "$SIMOPUS_COLLECTION_ARTIFACT_URL" -- "$SIMOPUS_COLLECTION_REQUEST"'
     )
     assert '>> "$GITHUB_STEP_SUMMARY"' in script(summary)
 
@@ -523,7 +525,7 @@ def test_collect_workflow_reads_inputs_only_inside_the_checkout(run):
 @runs_shell
 def test_collect_workflow_follows_only_a_request_the_daemon_knows(run):
     done = run("submit", 2, SIMOPUS_COLLECTION_REQUEST="r99")
-    assert done.returncode == 0 and done.calls == [["status", "r99"]]
+    assert done.returncode == 0 and done.calls == [["status", "--", "r99"]]
     done = run("submit", 2, SIMOPUS_COLLECTION_REQUEST="r99", EXIT="1")
     assert done.returncode == 1 and "::error::" in done.stdout
 
@@ -555,7 +557,7 @@ def test_collect_workflow_wait_ends_as_the_client_reports(
     )
     assert done.returncode == result
     patience = declared(name, steps(name)[0])["SIMOPUS_COLLECTION_WAIT_SECONDS"]
-    assert done.calls == [["wait", "r123", "--timeout", patience]]
+    assert done.calls == [["wait", "--timeout", patience, "--", "r123"]]
     assert done.output == (f"status={answer}\n" if answer else "")
     assert ("::error::" in done.stdout) == (result == 75)
 
@@ -566,7 +568,7 @@ def test_collect_workflow_saves_from_a_new_directory_and_summarizes(run):
         done = run("save", 0, SIMOPUS_COLLECTION_REQUEST="r123")
         assert done.returncode == 0 and done.output.count("\n") == 1
         result = Path(done.output.strip().removeprefix("dir="))
-        assert done.calls == [["fetch", "r123", "--output", str(result)]]
+        assert done.calls == [["fetch", "--output", str(result), "--", "r123"]]
         assert result.parent.parent == run.root / "temp"
     assert len(list((run.root / "temp").iterdir())) == 2
     done = run("save", 0, SIMOPUS_COLLECTION_REQUEST="r123", EXIT="1")
@@ -578,8 +580,8 @@ def test_collect_workflow_saves_from_a_new_directory_and_summarizes(run):
     )
     done = run("save", 1, SIMOPUS_COLLECTION_ARTIFACT_ID="9", **names)
     assert done.returncode == 0 and done.calls == [
-        ["confirm", "r123", "--artifact", "perfdb-r123-123-2"]
-        + ["--artifact-id", "9", "--artifact-url", "https://x/9"]
+        ["confirm", "--artifact", "perfdb-r123-123-2"]
+        + ["--artifact-id", "9", "--artifact-url", "https://x/9", "--", "r123"]
     ]
     (result / "part-2.sqlite").write_text("more data")
     done = run("save", 2, SIMOPUS_COLLECTION_RESULT=str(result), **names)
@@ -590,3 +592,66 @@ def test_collect_workflow_saves_from_a_new_directory_and_summarizes(run):
         "| `part-2.sqlite` | 9 |",
         "| `perfdb.sqlite` | 5 |",
     ]
+
+
+@runs_shell
+@pytest.mark.parametrize("value", ["test.lock", "a..b", "end."])
+def test_workflow_rejects_reserved_request_names(run, value):
+    assert run("submit", 0, SIMOPUS_COLLECTION_IN_REQUEST=value).returncode == 1
+    assert (
+        run(
+            "submit",
+            0,
+            SIMOPUS_COLLECTION_IN_NAME=value,
+            SIMOPUS_COLLECTION_IN_PROFILE="tiny",
+            SIMOPUS_COLLECTION_IN_SIMOPUS_REVISION="main",
+        ).returncode
+        == 1
+    )
+
+
+@runs_shell
+@pytest.mark.parametrize(
+    "ident,task,attempt,valid",
+    [
+        ("--help", "", "", False),
+        ("r.lock", "", "", False),
+        ("r..1", "", "", False),
+        ("r1", "gemm", "", False),
+        ("r1", "", "a" * 32, False),
+        ("r1", "--help", "a" * 32, False),
+        ("r1", "", "", True),
+        ("r1", "gemm", "a" * 32, True),
+    ],
+)
+def test_cancel_workflow_passes_real_client_parser(
+    tmp_path, ident, task, attempt, valid
+):
+    from simopus_collection_daemon.__main__ import parser
+
+    text = WORKFLOW.with_name("collect-cancel.yml").read_text()
+    commands = text.split("        run: |\n", 1)[1]
+    calls = tmp_path / "calls"
+    client = tmp_path / "simopus-collection-daemon"
+    client.write_text(CLIENT)
+    client.chmod(0o700)
+    job = subprocess.run(
+        ["bash", "-c", commands],
+        env=dict(
+            PATH=f"{tmp_path}:" + os.environ["PATH"],
+            CALLS=str(calls),
+            SIMOPUS_COLLECTION_REQUEST=ident,
+            SIMOPUS_COLLECTION_TASK=task,
+            SIMOPUS_COLLECTION_ATTEMPT=attempt,
+        ),
+    )
+    if not valid:
+        assert job.returncode != 0 and not calls.exists()
+        return
+    assert job.returncode == 0
+    argv = [x.split("\0") for x in calls.read_text().split("\0\n")[:-1]]
+    assert all(x[-2:] == ["--", ident] for x in argv)
+    cancel, status = [parser().parse_args(args) for args in argv]
+    assert cancel.command == "cancel" and status.command == "status"
+    assert cancel.request == status.request == ident
+    assert (cancel.task, cancel.attempt) == (task or None, attempt or None)

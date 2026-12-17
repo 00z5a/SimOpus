@@ -31,9 +31,16 @@ jobs:
           SIMOPUS_COLLECTION_ATTEMPT: ${{ inputs.attempt }}
         run: |
           set -euo pipefail
-          args=("$SIMOPUS_COLLECTION_REQUEST")
+          export LC_ALL=C
+          valid_name() {
+            [[ $1 =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$ && $1 != *..* && $1 != *. && $1 != *.lock ]]
+          }
+          valid_name "$SIMOPUS_COLLECTION_REQUEST" || { echo "::error::Invalid request ID."; exit 1; }
+          args=()
           if [ -n "$SIMOPUS_COLLECTION_TASK" ] || [ -n "$SIMOPUS_COLLECTION_ATTEMPT" ]; then
+            valid_name "$SIMOPUS_COLLECTION_TASK" && [[ $SIMOPUS_COLLECTION_ATTEMPT =~ ^[a-f0-9]{32}$ ]] ||
+              { echo "::error::Give a task and its attempt ID together."; exit 1; }
             args+=(--task "$SIMOPUS_COLLECTION_TASK" --attempt "$SIMOPUS_COLLECTION_ATTEMPT")
           fi
-          simopus-collection-daemon cancel "${args[@]}"
-          simopus-collection-daemon status "$SIMOPUS_COLLECTION_REQUEST"
+          simopus-collection-daemon cancel "${args[@]}" -- "$SIMOPUS_COLLECTION_REQUEST"
+          simopus-collection-daemon status -- "$SIMOPUS_COLLECTION_REQUEST"

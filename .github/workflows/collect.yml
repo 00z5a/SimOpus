@@ -190,8 +190,8 @@ jobs:
             esac
           fi
           pattern='^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$'
-          [[ $request =~ $pattern ]] ||
-            fail "The request ID must match $pattern. Check the request and name inputs."
+          [[ $request =~ $pattern && $request != *..* && $request != *. && $request != *.lock ]] ||
+            fail "Use a valid request ID without consecutive dots or a trailing dot or .lock suffix."
           echo "request=$request" >> "$GITHUB_OUTPUT"
       - name: Check out the calling repository for the collection input
         if: inputs.request == '' && (inputs.config != '' || inputs.plan != '')
@@ -268,7 +268,7 @@ jobs:
           SIMOPUS_COLLECTION_REQUEST: ${{ steps.request.outputs.request }}
         run: |
           set -euo pipefail
-          if ! simopus-collection-daemon status "$SIMOPUS_COLLECTION_REQUEST"; then
+          if ! simopus-collection-daemon status -- "$SIMOPUS_COLLECTION_REQUEST"; then
             echo "::error::Cannot follow request $SIMOPUS_COLLECTION_REQUEST: the daemon does not know it or did not answer."
             exit 1
           fi
@@ -290,7 +290,7 @@ jobs:
         run: |
           set -euo pipefail
           code=0
-          simopus-collection-daemon wait "$SIMOPUS_COLLECTION_REQUEST" --timeout "$SIMOPUS_COLLECTION_WAIT_SECONDS" || code=$?
+          simopus-collection-daemon wait --timeout "$SIMOPUS_COLLECTION_WAIT_SECONDS" -- "$SIMOPUS_COLLECTION_REQUEST" || code=$?
           if [ "$code" -eq 75 ]; then
             echo "Request $SIMOPUS_COLLECTION_REQUEST is still in progress. The next segment keeps waiting."
             exit 0
@@ -311,7 +311,7 @@ jobs:
         run: |
           set -euo pipefail
           code=0
-          simopus-collection-daemon wait "$SIMOPUS_COLLECTION_REQUEST" --timeout "$SIMOPUS_COLLECTION_WAIT_SECONDS" || code=$?
+          simopus-collection-daemon wait --timeout "$SIMOPUS_COLLECTION_WAIT_SECONDS" -- "$SIMOPUS_COLLECTION_REQUEST" || code=$?
           if [ "$code" -eq 75 ]; then
             echo "Request $SIMOPUS_COLLECTION_REQUEST is still in progress. The next segment keeps waiting."
             exit 0
@@ -329,7 +329,7 @@ jobs:
         run: |
           set -euo pipefail
           code=0
-          simopus-collection-daemon wait "$SIMOPUS_COLLECTION_REQUEST" --timeout "$SIMOPUS_COLLECTION_WAIT_SECONDS" || code=$?
+          simopus-collection-daemon wait --timeout "$SIMOPUS_COLLECTION_WAIT_SECONDS" -- "$SIMOPUS_COLLECTION_REQUEST" || code=$?
           if [ "$code" -eq 75 ]; then
             # No segment follows. Failing here lets a re-run wait again.
             echo "::error::Request $SIMOPUS_COLLECTION_REQUEST is still in progress. Re-run the failed jobs to keep waiting."
@@ -357,7 +357,7 @@ jobs:
         run: |
           set -euo pipefail
           result=$(mktemp -d "$RUNNER_TEMP/collect.XXXXXXXX")/result
-          simopus-collection-daemon fetch "$SIMOPUS_COLLECTION_REQUEST" --output "$result"
+          simopus-collection-daemon fetch --output "$result" -- "$SIMOPUS_COLLECTION_REQUEST"
           echo "dir=$result" >> "$GITHUB_OUTPUT"
       - name: Upload the artifact
         id: upload
@@ -371,8 +371,8 @@ jobs:
           SIMOPUS_COLLECTION_ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
           SIMOPUS_COLLECTION_ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
         run: >-
-          simopus-collection-daemon confirm "$SIMOPUS_COLLECTION_REQUEST" --artifact "$SIMOPUS_COLLECTION_ARTIFACT"
-          --artifact-id "$SIMOPUS_COLLECTION_ARTIFACT_ID" --artifact-url "$SIMOPUS_COLLECTION_ARTIFACT_URL"
+          simopus-collection-daemon confirm --artifact "$SIMOPUS_COLLECTION_ARTIFACT"
+          --artifact-id "$SIMOPUS_COLLECTION_ARTIFACT_ID" --artifact-url "$SIMOPUS_COLLECTION_ARTIFACT_URL" -- "$SIMOPUS_COLLECTION_REQUEST"
       - name: Write the run summary
         env:
           SIMOPUS_COLLECTION_RESULT: ${{ steps.fetch.outputs.dir }}
