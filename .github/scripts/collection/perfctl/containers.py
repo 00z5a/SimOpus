@@ -14,10 +14,17 @@ from .build import IMAGE
 from .common import require
 
 
-def identity(role):
+def run_options(role):
     return [
         f"--name=simopus-col-{role}-{uuid.uuid4().hex}",
         "--label=io.simopus.collection=ci",
+        "--rm",
+        "--pull=never",
+        "--network=none",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--user",
+        f"{os.getuid()}:{os.getgid()}",
     ]
 
 
@@ -116,16 +123,9 @@ def sandbox(settings, role):
     cmd = [
         "docker",
         "run",
-        *identity(role),
-        "--rm",
+        *run_options(role),
         "-i",
-        "--pull=never",
-        "--network=none",
-        "--cap-drop=ALL",
-        "--security-opt=no-new-privileges",
         *resource_limits(settings),
-        "--user",
-        f"{os.getuid()}:{os.getgid()}",
         "-v",
         f"{environment}:/builder:ro",
         "-v",

@@ -87,9 +87,11 @@ using `merger` as the final argument for the other command. Set an isolation
 `timeout` in seconds greater than 60. In `sandbox.json`, set `image` to a
 digest-pinned image containing Git and GNU timeout, and `environment` to a
 read-only Python environment with `bin/python`, `bin/uv`, the build dependencies
-and `builder.json`. For jobs without model mounts, use
-`{"root":"/tmp/work","inputs":{"models":[]}}` in that file. The sandbox
-uses a fresh tmpfs for each invocation and stops before the daemon deadline.
+and `builder.json`. The supplied sandbox mounts no models. It can build
+model-independent inputs only. Use `{"root":"/tmp/work","inputs":{"models":[]}}`
+in that file. For model-bound builds, supply a different isolated command
+with the approved replicas mounted read-only. The supplied sandbox uses
+a fresh tmpfs for each invocation and stops before the daemon deadline.
 
 A forced SSH command should accept only the configured gateway name and run
 `simopus-collection-daemon site serve site.json`. Set `backend` to `direct`

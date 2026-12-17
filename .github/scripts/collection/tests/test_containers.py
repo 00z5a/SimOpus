@@ -252,3 +252,26 @@ def test_docker_sandbox_refuses_a_podman_runtime(tmp_path, monkeypatch):
     settings = dict(image=IMAGE, environment=str(tmp_path), runtime="podman")
     with pytest.raises(ValueError, match="Docker"):
         containers.sandbox(settings, "builder")
+
+
+def test_sandbox_and_worker_share_one_container_policy(tmp_path, monkeypatch):
+    from perfctl import containers
+
+    commands = []
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: commands.append(cmd))
+    monkeypatch.setenv("SIMOPUS_COLLECTION_TIMEOUT", "300")
+    containers.sandbox(dict(image=IMAGE, environment=str(tmp_path)), "merger")
+    collect, _ = worker.command(
+        tmp_path, tmp_path, dict(image=IMAGE, runtime="docker"), ["-m"]
+    )
+    for cmd in (commands[0], collect):
+        assert cmd[3:10] == [
+            "--label=io.simopus.collection=ci",
+            "--rm",
+            "--pull=never",
+            "--network=none",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--user",
+        ]
+        assert cmd[10] == f"{os.getuid()}:{os.getgid()}"

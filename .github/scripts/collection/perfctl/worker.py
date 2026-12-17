@@ -27,7 +27,7 @@ from .common import (
     require,
     sync,
 )
-from .containers import bounded_run, identity, managed, resource_limits, stop_process
+from .containers import bounded_run, managed, resource_limits, run_options, stop_process
 from .delivery import MAX_DATABASE, MAX_INPUT
 from .models import fingerprint, inputs, verify_models
 
@@ -420,12 +420,7 @@ def command(root, work, meta, args):
         python = ["-I", "-S", "-B", "-c", CHECK_CGROUP, slurm_cgroup(), *python]
     cmd += [
         "run",
-        *identity("collect" if measuring else "verify"),
-        "--rm",
-        "--pull=never",
-        "--network=none",
-        "--cap-drop=ALL",
-        "--security-opt=no-new-privileges",
+        *run_options("collect" if measuring else "verify"),
         *options,
         "-v",
         f"{root}:{source}:ro",
@@ -437,7 +432,6 @@ def command(root, work, meta, args):
     if overlay := meta.get("python_overlay"):
         cmd.extend(["-v", f"{overlay}:/perfctl/python:ro"])
         env["PYTHONPATH"] += ":/perfctl/python"
-    cmd.extend(["--user", f"{os.getuid()}:{os.getgid()}"])
     if runtime == "podman":
         cmd.extend(["--http-proxy=false", "--userns=keep-id"])
     if measuring:
