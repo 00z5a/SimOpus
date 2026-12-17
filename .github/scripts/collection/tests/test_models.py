@@ -270,3 +270,16 @@ def test_invalid_bundle_input_never_reads_a_path_outside_the_bundle(lab):
     (root / "bundle.json").write_text(json.dumps(meta))
     with pytest.raises(ValueError, match="input"):
         inspect_bundle(root)
+
+
+def test_model_hashing_uses_the_regular_file_reader(tmp_path):
+    from perfctl.common import InvalidReceipt
+    from perfctl.models import content_digest
+
+    path = tmp_path / "weights"
+    path.write_bytes(b"data")
+    info = path.stat()
+    path.unlink()
+    path.mkdir()
+    with pytest.raises(InvalidReceipt, match="weights"):
+        content_digest(path, info, None)

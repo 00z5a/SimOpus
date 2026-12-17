@@ -1,4 +1,4 @@
-#!/usr/bin/python3 -I
+#!/usr/bin/env -S python3 -IB
 """Map physical scheduler and cgroup-visible runtime ordinals to KFD devices."""
 
 import argparse
@@ -189,9 +189,8 @@ def idle(sysfs, minors):
                         if int((queue / "gpuid").read_text()) in selected:
                             return False
         except FileNotFoundError:
-            # A process that exited during the sample is no longer a user.
-            if process.exists():
-                raise
+            # A process or one of its queues disappeared. Sample again before launch.
+            return False
     return True
 
 
@@ -199,7 +198,7 @@ def check_idle(paths):
     check(
         paths.count("/dev/kfd") == 1
         and len(paths) > 1
-        and Path("/dev/kfd").is_char_device(),
+        and stat.S_ISCHR(plain(Path("/dev/kfd")).st_mode),
         "missing compute device",
     )
     minors = []
@@ -225,7 +224,7 @@ def check_idle(paths):
     return 0
 
 
-if __name__ == "__main__":
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "paths",
@@ -248,3 +247,7 @@ if __name__ == "__main__":
         )
         sys.exit("allocated-devices failed. " + detail)
     print(result)
+
+
+if __name__ == "__main__":
+    main()

@@ -22,7 +22,9 @@ def open_regular(path):
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError as exc:
         if exc.errno in (errno.ELOOP, errno.ENXIO, errno.ENODEV, errno.EISDIR):
-            raise InvalidReceipt(f"invalid receipt type: {path.name}") from exc
+            raise InvalidReceipt(
+                exc.errno, f"invalid receipt type: {path.name}"
+            ) from exc
         raise
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):

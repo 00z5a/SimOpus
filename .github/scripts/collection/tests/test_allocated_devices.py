@@ -608,7 +608,9 @@ def test_strict_mapping_requires_only_canonical_unique_devices(devices, count):
         worker.check_rocm_devices(devices.split(","), count)
 
 
-@pytest.mark.parametrize("case", ["idle", "busy", "vram", "queue", "other", "missing"])
+@pytest.mark.parametrize(
+    "case", ["idle", "busy", "vram", "queue", "other", "missing", "teardown"]
+)
 def test_idle_check_reads_only_the_selected_gpu(topology, helper, case):
     root, _, _ = topology
     sysfs = root / "sys"
@@ -621,6 +623,8 @@ def test_idle_check_reads_only_the_selected_gpu(topology, helper, case):
     queue.mkdir(parents=True)
     (queue / "gpuid").write_text("11" if case == "queue" else "23")
     (proc / "vram_11").write_text("1" if case == "vram" else "0")
+    if case == "teardown":
+        (queue / "gpuid").unlink()
     if case == "other":
         (proc / "vram_23").write_text("123")
     if case == "missing":
@@ -639,3 +643,33 @@ def test_production_mapper_has_no_fixture_mode(topology):
         timeout=5,
     )
     assert result.returncode == 2 and not result.stdout
+
+
+@pytest.mark.parametrize(("state", "code"), [("idle", 0), ("busy", 1), ("link", 2)])
+def test_idle_command_samples_only_real_character_devices(
+    topology, helper, monkeypatch, capsys, state, code
+):
+    root, _, dev = topology
+    driver = root / "sys/class/drm/renderD132/device"
+    driver.mkdir(parents=True)
+    (driver / "gpu_busy_percent").write_text("1" if state == "busy" else "0")
+    (driver / "mem_info_vram_used").write_text("0")
+    (root / "sys/class/kfd/kfd/proc").mkdir(parents=True)
+    if state == "link":
+        (dev / "kfd").symlink_to((dev / "kfd").rename(dev / "other"))
+    samples = []
+    idle = helper.idle
+    monkeypatch.setattr(helper, "idle", lambda _, minors: idle(root / "sys", minors))
+    monkeypatch.setattr(helper.time, "sleep", samples.append)
+    monkeypatch.setenv("SLURM_JOB_GPUS", "0")
+    from device_fixture import simulate_files
+
+    simulate_files(helper, root)
+    # Both names resolve to the same simulated character device.
+    monkeypatch.setattr(Path, "is_char_device", lambda path: path == Path("/dev/kfd"))
+    monkeypatch.setattr(sys, "argv", [str(HELPER), "/dev/kfd", "/dev/dri/renderD132"])
+    with pytest.raises(SystemExit) as end:
+        helper.main()
+    assert end.value.code == code
+    assert len(samples) == (2 if code == 0 else 0)
+    assert capsys.readouterr() == ("", "")

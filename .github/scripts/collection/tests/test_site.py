@@ -222,7 +222,7 @@ def test_temporary_sqlite_read_failure_does_not_spend_compute(lab, monkeypatch):
     assert read(folder / "complete.json")["attempt"] == aid
 
 
-def test_missing_runtime_requires_site_repair_without_automatic_retry(lab, monkeypatch):
+def test_missing_runtime_records_a_nonretryable_site_failure(lab, monkeypatch):
     cfg, s, *_ = lab
     intent = queued(lab)
     aid = intent["attempt"]

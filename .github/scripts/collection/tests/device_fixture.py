@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 
-def simulated(helper, root):
+def simulate_files(helper, root):
     discover, plain = helper.topology, helper.plain
 
     def device(path):
@@ -22,6 +22,10 @@ def simulated(helper, root):
 
     helper.topology = lambda _: discover(root / "sys")
     helper.plain = device
+
+
+def simulated(helper, root):
+    simulate_files(helper, root)
     return helper.devices()
 
 

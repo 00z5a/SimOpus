@@ -2,12 +2,19 @@
 
 import argparse
 import json
+import signal
 import sys
 from pathlib import Path
 
 from . import containers, delivery
 from .common import read
 from .site import Site, serve
+
+
+def terminate(signum, _frame):
+    # Unwind the active container and lock contexts before exiting.
+    signal.signal(signum, signal.SIG_IGN)
+    raise SystemExit(128 + signum)
 
 
 def main():
@@ -33,6 +40,8 @@ def main():
     attest.add_argument("evidence")
     args = vars(parser.parse_args())
     cmd = args.pop("command")
+    if cmd in ("work", "sandbox", "serve"):
+        signal.signal(signal.SIGTERM, terminate)
     cfg = read(args.pop("settings"))
     if cmd == "sandbox":
         return containers.sandbox(cfg, args["role"])

@@ -198,9 +198,11 @@ class Handler:
             require(isinstance(document, dict), "the plan is not a JSON object")
             platform = document.get("platform")
             if isinstance(platform, dict):
-                planned = dict(
-                    gpu=platform.get("gpu"), framework=platform.get("framework_build")
-                )
+                for key, field in (("gpu", "gpu"), ("framework", "framework_build")):
+                    if field in platform:
+                        planned[key] = text(
+                            platform[field], TEXT[key], f"invalid {key}"
+                        )
         out = {}
         for key in ("gpu", "framework"):
             value = given.get(key) or planned.get(key) or self.cfg["defaults"].get(key)

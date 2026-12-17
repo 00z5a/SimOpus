@@ -137,5 +137,161 @@ sleep 5
     cmd, env = worker.command(
         tmp_path, tmp_path, dict(image=IMAGE, runtime="docker"), ["-m", "simopus"]
     )
-    assert worker.collect(cmd, env, tmp_path, tmp_path, seconds=0.1) == 124
+    with pytest.raises(subprocess.TimeoutExpired):
+        worker.collect(cmd, env, tmp_path, tmp_path, seconds=0.1)
     assert (tmp_path / "removed").read_text().strip() == cmd[2].split("=", 1)[1]
+
+
+@pytest.mark.parametrize("role", ["work", "sandbox"])
+def test_sigterm_unwinds_the_installed_command(lab, tmp_path, monkeypatch, role):
+    import json
+    import time
+
+    from conftest import container_site, staged
+    from perfctl.site import Site
+
+    command = Path(__file__).resolve().parents[1] / "simopus-collection-daemon"
+    settings = tmp_path / "settings.json"
+    if role == "work":
+        site = container_site(lab[1])
+        intent = staged(lab)
+        Site(site).submit(intent)
+        site.update(backend="slurm", runtime="docker")
+        monkeypatch.setenv("SIMOPUS_COLLECTION_DEVICES", ",".join(site["devices"]))
+        settings.write_text(json.dumps(site))
+        arg = intent["attempt"]
+    else:
+        settings.write_text(json.dumps(dict(image=IMAGE, environment=str(tmp_path))))
+        monkeypatch.setenv("SIMOPUS_COLLECTION_TIMEOUT", "120")
+        arg = "builder"
+
+    runtime = tmp_path / "docker"
+    runtime.write_text(f"""#!/bin/sh
+case "$1" in
+    run) echo "$2" > {tmp_path}/started
+         exec sleep 6 ;;
+    rm)  echo "--name=$3" > {tmp_path}/removed ;;
+esac
+""")
+    runtime.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    with subprocess.Popen([command, "site", role, settings, arg]) as proc:
+        try:
+            deadline = time.monotonic() + 4
+            while not (tmp_path / "started").exists():
+                assert proc.poll() is None and time.monotonic() < deadline
+                time.sleep(0.02)
+            proc.terminate()
+            assert proc.wait(timeout=4) != 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    assert (tmp_path / "removed").read_text() == (tmp_path / "started").read_text()
+
+
+def test_bounded_command_receives_term_before_forced_cleanup(tmp_path):
+    import sys
+
+    from perfctl.containers import bounded_run
+
+    marker = tmp_path / "cleaned"
+    script = f"""
+import signal, sys, time
+def stop(*_):
+    open({str(marker)!r}, 'w').close()
+    sys.exit(1)
+signal.signal(signal.SIGTERM, stop)
+time.sleep(10)
+"""
+    with pytest.raises(subprocess.TimeoutExpired):
+        bounded_run([sys.executable, "-c", script], timeout=0.5, tail_size=10)
+    assert marker.exists()
+
+
+@pytest.mark.parametrize("ignore", [False, True])
+def test_collect_handles_exit_racing_the_group_signal(tmp_path, monkeypatch, ignore):
+    import signal
+
+    killpg = os.killpg
+    sent = []
+
+    def raced(pid, sig):
+        sent.append(sig)
+        killpg(pid, sig)
+        if sig == (signal.SIGKILL if ignore else signal.SIGTERM):
+            raise ProcessLookupError
+
+    monkeypatch.setattr(os, "killpg", raced)
+    cmd = ["sh", "-c", ("trap '' TERM; " if ignore else "") + "exec sleep 3"]
+    with pytest.raises(subprocess.TimeoutExpired):
+        worker.collect(cmd, None, tmp_path, tmp_path, 0.2)
+    assert sent == ([signal.SIGTERM, signal.SIGKILL] if ignore else [signal.SIGTERM])
+
+
+def test_container_exit_124_before_deadline_is_a_collector_failure(lab, monkeypatch):
+    from conftest import container_site, staged
+    from perfctl.site import Site
+
+    config = container_site(lab[1])
+    gate = Site(config)
+    intent = staged(lab)
+    gate.submit(intent)
+    config.update(backend="direct", runtime="docker")
+    monkeypatch.setattr(worker, "collect", lambda *args: 124)
+    result = gate.work(intent["attempt"])
+    assert result["retryable"] and "collector exit 124" in result["reason"]
+
+
+def test_docker_sandbox_refuses_a_podman_runtime(tmp_path, monkeypatch):
+    from perfctl import containers
+
+    monkeypatch.setenv("SIMOPUS_COLLECTION_TIMEOUT", "300")
+    monkeypatch.setattr(
+        subprocess, "run", lambda *a, **kw: pytest.fail("runtime launched")
+    )
+    settings = dict(image=IMAGE, environment=str(tmp_path), runtime="podman")
+    with pytest.raises(ValueError, match="Docker"):
+        containers.sandbox(settings, "builder")
+
+
+def test_sandbox_and_worker_share_one_container_policy(tmp_path, monkeypatch):
+    from perfctl import containers
+
+    commands = []
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: commands.append(cmd))
+    monkeypatch.setenv("SIMOPUS_COLLECTION_TIMEOUT", "300")
+    containers.sandbox(dict(image=IMAGE, environment=str(tmp_path)), "merger")
+    collect, _ = worker.command(
+        tmp_path, tmp_path, dict(image=IMAGE, runtime="docker"), ["-m"]
+    )
+    for cmd in (commands[0], collect):
+        assert cmd[3:10] == [
+            "--label=io.simopus.collection=ci",
+            "--rm",
+            "--pull=never",
+            "--network=none",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--user",
+        ]
+        assert cmd[10] == f"{os.getuid()}:{os.getgid()}"
+
+
+def test_cleanup_captures_runtime_diagnostics_even_after_auto_removal(
+    tmp_path, monkeypatch, capfd
+):
+    from perfctl.containers import managed, run_options
+
+    runtime = tmp_path / "docker"
+    runtime.write_text('#!/bin/sh\necho "No such container" >&2\nexit "$RESULT"\n')
+    runtime.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    cmd = ["docker", "run", *run_options("verify")]
+    monkeypatch.setenv("RESULT", "0")
+    with managed(cmd):
+        pass
+    assert capfd.readouterr().err == ""
+    monkeypatch.setenv("RESULT", "1")
+    with pytest.raises(subprocess.CalledProcessError) as error, managed(cmd):
+        pass
+    assert error.value.stderr == b"No such container\n"

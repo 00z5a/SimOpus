@@ -177,6 +177,7 @@ def test_recovery_defaults_to_measurement_runtime(allocation, monkeypatch, overr
 
     def verify(*args, site, resume_only):
         assert resume_only
+        assert "minutes" not in site
         seen.append(site["runtime"])
         return {"state": "STAGED"}
 
@@ -232,3 +233,35 @@ def test_attestation_does_not_follow_a_dangling_snapshot(allocation, tmp_path):
     (work / "snapshot.sqlite").symlink_to(tmp_path / "missing")
     with pytest.raises(InvalidReceipt, match="snapshot.sqlite"):
         gate.attest(aid, "lost", "check")
+
+
+@pytest.mark.parametrize("filename", ["stdout", "result.json", "collector.json"])
+def test_receipt_reader_does_not_probe_the_path_before_opening(
+    lab, tmp_path, monkeypatch, filename
+):
+    gate = Site(lab[1])
+    intent = staged(lab)
+    gate.submit(intent)
+    aid = intent["attempt"]
+    work = Path(lab[1]["scratch"]) / aid
+    target = work / filename
+    original = Path.lstat
+
+    def no_probe(path):
+        assert path != target, "receipt was checked by path before open"
+        return original(path)
+
+    monkeypatch.setattr(Path, "lstat", no_probe)
+    if filename == "stdout":
+        assert gate.work(aid)["state"] == "SEALED"
+        return
+    work.mkdir(parents=True)
+    target.write_text("{")
+    from perfctl.common import InvalidReceipt
+
+    if filename == "collector.json":
+        with pytest.raises(InvalidReceipt, match=filename):
+            worker.collector_receipt(gate.folder(aid), work, intent)
+    else:
+        result = gate.work(aid)
+        assert result["state"] == "FAILED" and filename in result["reason"]

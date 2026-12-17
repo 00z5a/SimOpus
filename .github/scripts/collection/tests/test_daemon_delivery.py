@@ -17,7 +17,8 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
+from unittest.mock import patch
 from pathlib import Path
 
 import pytest
@@ -148,8 +149,21 @@ def serving(daemon):
 @contextmanager
 def operating(daemon, sites=None):
     """The real main loop on the real socket. `sites` also plays their workers."""
-    loop = threading.Thread(target=daemon.run, daemon=True)
     stop = threading.Event()
+    wait = daemon.wake.wait
+
+    def pause(interval):
+        if not stop.is_set():
+            wait(interval)
+        if stop.is_set():
+            raise SystemExit
+
+    def run():
+        # The executable exits the service loop with SystemExit on SIGTERM.
+        with patch.object(daemon.wake, "wait", pause), suppress(SystemExit):
+            daemon.run()
+
+    loop = threading.Thread(target=run, daemon=True)
 
     def workers():
         worked = set()
@@ -176,7 +190,7 @@ def operating(daemon, sites=None):
         yield
     finally:
         stop.set()
-        daemon.stop()
+        daemon.wake.set()
         ended(loop, daemon.cfg["socket"])
         if sites:
             helper.join(30)
@@ -184,7 +198,7 @@ def operating(daemon, sites=None):
 
 def answers(path):
     try:
-        return bool(client.call(path, dict(op="ping")))
+        return bool(client.call(path, dict(op="status")))
     except client.Unreachable:
         return False
 
@@ -562,7 +576,8 @@ def test_socket_answers_a_broken_request_and_goes_on(station, sock):
             b'{"op": "submit"}\n',
             b'{"op": "status", "request": "../scheduler"}\n',
             b'{"op": "fetch", "request": "r1"}\n',
-            b'{"op": "ping"}',
+            b'{"op": "ping"}\n',
+            b'{"op": "status"}',
         ):
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as raw:
                 raw.connect(sock)
@@ -571,7 +586,7 @@ def test_socket_answers_a_broken_request_and_goes_on(station, sock):
                 with raw.makefile("rb") as stream:
                     answer = json.loads(stream.readline())
             assert answer["ok"] is False and answer["error"], line
-        assert client.call(sock, dict(op="ping")) == {"data": daemon.cfg["data"]}
+        assert client.call(sock, dict(op="status")) == {"requests": []}
         # File permissions decide who may submit: the owner and one group.
         assert stat.S_IMODE(os.stat(sock).st_mode) == 0o660
 
@@ -1124,7 +1139,7 @@ def test_second_daemon_on_the_same_data_refuses_to_run(station, sock):
         with pytest.raises(SystemExit, match="another Daemon"):
             start(socket=sock).run()
         # The one that runs is not disturbed. Its socket is still its own.
-        assert client.call(sock, dict(op="ping")) == {"data": daemon.cfg["data"]}
+        assert client.call(sock, dict(op="status")) == {"requests": []}
     assert not Path(sock).exists()
     # Once it has stopped, another may take the data directory over.
     with operating(start(socket=sock, interval=0.02)):

@@ -3,20 +3,28 @@
 import os
 import re
 import selectors
+import signal
 import subprocess
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from .build import IMAGE
 from .common import require
 
 
-def identity(role):
+def run_options(role):
     return [
         f"--name=simopus-col-{role}-{uuid.uuid4().hex}",
         "--label=io.simopus.collection=ci",
+        "--rm",
+        "--pull=never",
+        "--network=none",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--user",
+        f"{os.getuid()}:{os.getgid()}",
     ]
 
 
@@ -53,6 +61,7 @@ def managed(cmd, env=None):
                 env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
                 timeout=30,
                 check=True,
             )
@@ -99,28 +108,25 @@ def resource_limits(settings, *, batch=False):
     ]
 
 
+CLEANUP_SECONDS = 60
+
+
 def sandbox(settings, role):
     """Example offline Docker command for isolation.builder and isolation.merger."""
+    require(settings.get("runtime", "docker") == "docker", "sandbox requires Docker")
     image = settings["image"]
     require(re.fullmatch(IMAGE, image), "pin image by digest")
     environment = Path(settings["environment"]).resolve(strict=True)
     release = Path(__file__).resolve().parents[1]
     timeout = int(os.environ["SIMOPUS_COLLECTION_TIMEOUT"])
-    require(timeout > 60, "allow time for container cleanup")
+    require(timeout > CLEANUP_SECONDS, "allow time for container cleanup")
     require(os.getuid() != 0, "run the sandbox as a non-root user")
     cmd = [
         "docker",
         "run",
-        *identity(role),
-        "--rm",
+        *run_options(role),
         "-i",
-        "--pull=never",
-        "--network=none",
-        "--cap-drop=ALL",
-        "--security-opt=no-new-privileges",
         *resource_limits(settings),
-        "--user",
-        f"{os.getuid()}:{os.getgid()}",
         "-v",
         f"{environment}:/builder:ro",
         "-v",
@@ -141,7 +147,7 @@ def sandbox(settings, role):
         image,
         "--signal",
         "KILL",
-        str(timeout - 60),
+        str(timeout - CLEANUP_SECONDS),
         "/builder/bin/python",
         "-IB",
         "/code/simopus-collection-daemon",
@@ -153,13 +159,36 @@ def sandbox(settings, role):
         subprocess.run(cmd, check=True, timeout=timeout - 35)
 
 
+def stop_process(proc, *, group=False):
+    """Give the sandbox time to remove its container before forcing the group down."""
+    if proc.poll() is not None:
+        return
+    with suppress(ProcessLookupError):
+        if group:
+            os.killpg(proc.pid, signal.SIGTERM)
+        else:
+            proc.terminate()
+    try:
+        proc.wait(timeout=1 if group else 35)
+    except subprocess.TimeoutExpired:
+        with suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+
+
 def bounded_run(cmd, *, timeout, tail_size, reply=None, limit=0, **options):
     """Stream a bounded binary reply to disk and keep a fixed diagnostic tail."""
     deadline = time.monotonic() + timeout
     tail = bytearray()
     stderr = subprocess.PIPE if reply is not None else subprocess.STDOUT
     with (
-        subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=stderr, **options) as proc,
+        subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=stderr,
+            start_new_session=True,
+            **options,
+        ) as proc,
         selectors.DefaultSelector() as streams,
     ):
         try:
@@ -187,5 +216,4 @@ def bounded_run(cmd, *, timeout, tail_size, reply=None, limit=0, **options):
                 raise ValueError("isolated reply exceeds size limit")
             return code, bytes(tail)
         finally:
-            if proc.poll() is None:
-                proc.kill()
+            stop_process(proc)

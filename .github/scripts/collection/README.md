@@ -46,92 +46,244 @@ entry point needs Python 3.12 and GNU `env`. It loads the adjacent
 `simopus_collection_daemon` and `perfctl` packages in isolated mode. Check
 `simopus-collection-daemon --help` and `simopus-collection-daemon site --help`
 from outside the checkout. Keep settings, keys and writable data outside
-the release. A runner needs only read access to the release and access to
-the client socket.
+the release. A runner needs read and execute access to the release and
+access to the client socket. Mount the release read-only.
 
-## Configure
+Docker sites and sandboxes require Docker CLI 20.10.0 or later. Its
+[`rm --force` command](https://github.com/docker/cli/commit/9a071a993a)
+succeeds even when automatic removal has already deleted the container.
 
-Run `simopus-collection-daemon serve --config daemon.json` under a service
-manager. Use absolute paths for `data` (persistent scheduler, bundles,
-results and backups) and `socket`. Set `source` to the Git URL, `source_id`
-to its stable identifier, and `default_site` to a key in `sites`. Each entry
-holds local site settings or an `ssh` alias, an absolute `ssh_config` and
-a restricted `gateway` command. Declare allowed `nodes`, supported `features`
-(`direct` inputs and optional batch `resources`), and `max_in_flight`.
-Use `profiles` for approved recipes, `defaults` for GPU, framework, image
-and retry policy, and `trusted_repositories` for numeric workflow origin IDs.
+## Daemon settings
 
-Configure `isolation.builder` and `isolation.merger` as argument arrays for
-offline sandboxes. Run `simopus-collection-daemon site builder SETTINGS` or
-`site merger SETTINGS` inside the sandbox with binary stdin and stdout.
-Give each invocation a fresh writable `root`, discarded on exit. Keep build
-and merge storage separate. Supply approved `inputs.models` in its JSON
-settings. The builder needs Git, uv, Hatchling and the wheel's dependencies
-available offline. Give tested code no credentials, network, service state,
-home directory or container runtime socket.
+Run `simopus-collection-daemon serve --config /etc/collection/daemon.json`
+under a service manager. Use absolute paths in JSON settings. Each site
+entry either contains the local site's settings or selects an SSH gateway.
 
-For a site, link `current` to the release and place `site.json` and a link
-to `current/collection-worker.sh` together in the site directory. Use the
-absolute path to that link as `worker`. Slurm starts its spooled copy in this
-directory. Link `allocated-devices` there to `current/allocated-devices.py`
-for ROCm Slurm allocations. The launcher adds the site's trusted `bin`
-directory to the front of the worker's search path for runtime policy.
+| Name | Default | Meaning |
+| --- | --- | --- |
+| `data` | `/var/lib/simopus-collection-daemon` | Persistent scheduler database, bundles, results and backups |
+| `socket` | `/run/simopus-collection-daemon/daemon.sock` | Private Unix socket |
+| `source`, `source_id` | Required | Git source URL and stable identifier recorded with the revision |
+| `sites`, `default_site` | Required | Map of site aliases to entries and the alias for requests without a site |
+| `profiles` | No daemon allowlist | Map of approved profile names to placement and recipe policies |
+| `profiles.*.sites` | All sites | Sites permitted for a profile |
+| `profiles.*.routes` | Empty | Task-to-site map, overridden by explicit request routes |
+| `profiles.*.recipe` | Preinstalled bundle | Recipe digest from `site recipe` for an isolated build |
+| `defaults` | Empty except retries | Fallbacks for requests |
+| `defaults.gpu`, `defaults.framework`, `defaults.image` | Unset | Direct input conditions when absent from the request or plan. Sites require an approved image |
+| `defaults.retries` | 1 | Automatic retries per task, from 0 to 5 |
+| `interval` | 30 seconds | Time between daemon rounds unless woken earlier |
+| `backup` | Enabled | Automatic scheduler database copies under the data directory |
+| `backup.interval`, `backup.keep` | 3600 seconds, 48 copies | Backup frequency and number of recent copies retained |
+| `retention_days` | Keep indefinitely | Remove delivered results this many days after the last confirmation. Keep the request record |
+| `trusted_repositories` | Unrestricted | List of numeric repository IDs as strings for the advisory origin check |
+| `isolation` | Unconfigured | Commands for building and merging tested code |
+| `isolation.builder`, `isolation.merger` | Unset | Argument arrays for the two offline commands |
+| `isolation.timeout` | 1800 seconds | Per-command deadline, an integer greater than 60 |
 
-For an offline Docker example, set each isolation command to
-`["simopus-collection-daemon", "site", "sandbox", "sandbox.json", "builder"]`,
-using `merger` as the final argument for the other command. Set an isolation
-`timeout` in seconds greater than 60. In `sandbox.json`, set `image` to a
-digest-pinned image containing Git and GNU timeout, and `environment` to a
-read-only Python environment with `bin/python`, `bin/uv`, the build dependencies
-and `builder.json`. For jobs without model mounts, use
-`{"root":"/tmp/work","inputs":{"models":[]}}` in that file. The sandbox
-uses a fresh tmpfs for each invocation and stops before the daemon deadline.
+### Each entry in sites
 
-A forced SSH command should accept only the configured gateway name and run
-`simopus-collection-daemon site serve site.json`. Set `backend` to `direct`
-or `slurm`, with absolute `root`, `scratch` and `worker` paths. Set `gpu`,
-`gpu_count`, `images` (approved digests), `runtime` (Docker or Podman),
-`profiles` and `direct_inputs`. A dedicated direct site sets `isolated` to
-true and specifies `direct_node` and `devices`. Recovery uses `runtime`
-unless `verification_runtime` overrides it.
+| Name | Default | Meaning |
+| --- | --- | --- |
+| `ssh` | Local site | SSH alias for a remote gateway |
+| `ssh_config` | OpenSSH defaults | Absolute path to the client configuration with a restricted key and known host |
+| `gateway` | `perfctl-site` | Only command the SSH key should accept |
+| `transfer_timeout` | 300 seconds | SSH bundle upload or result download timeout |
+| `nodes` | No named placement | Permitted explicit node requests. Match the site's list |
+| `features` | Empty | List of supported request features |
+| `direct`, `resources` | Disabled | Feature names for submitted configs or plans and batch resource overrides |
+| `max_in_flight` | Unlimited | Maximum active attempts at this site |
+| `interval` | Every round | Minimum seconds between site reconciliation passes |
 
-A shared direct site sets `isolated` to false and supplies a single GPU, Docker and an absolute `idle_check`
-executable. It receives the device paths and exits 0 for idle, 1 for busy,
-or another code on failure. The supplied `allocated-devices.py` also serves
-as `idle_check` on ROCm hosts. With device arguments it samples the selected
-GPUs three times and rejects engine activity, KFD queues, per-process VRAM
-use or at least 1 GiB of unexplained VRAM. The check is observational and
-cannot reserve a shared GPU. Slurm workers can use the same setting after
-allocation.
+### Builder and merger
 
-For Slurm, configure `account`, `partition`, optional `reservation`, `minutes`, `mem` and `cpus_per_task`. Enable
-`scontrol_status` when accounting omits completed jobs.
+Pass a binary request on standard input and return the reply on standard
+output. Keep each invocation in a fresh writable root and discard it on
+exit. Isolate the builder and merger from each other, credentials, network,
+service state, home directories and the runtime socket. Both need the
+wheel's runtime dependencies offline. The builder also needs Git, uv and
+Hatchling.
 
-Set `limits.tmpfs` for the writable temporary directory on the read-only
-root. Direct sites and Docker sandboxes also accept `limits.cpus`,
-`limits.memory` and `limits.pids`. Defaults are 8 CPUs, 32 GiB and 1024
-processes with a 12 GiB tmpfs. Direct `minutes` defaults to 15 and limits
-each worker step. Verification also has a two-minute cap. Use scheduler
-CPU and memory limits on batch sites. Mount only approved inputs, the
-attempt workspace and the devices assigned to the measurement.
+For the supplied Docker sandbox, use
+`["simopus-collection-daemon", "site", "sandbox", "/etc/collection/sandbox.json", "builder"]`
+and replace the last argument with `merger` for the other command. The
+sandbox uses a new tmpfs each time and stops before the daemon deadline.
+
+| Name in sandbox settings | Default | Meaning |
+| --- | --- | --- |
+| `runtime` | `docker` | The example supports Docker only |
+| `image` | Required | Locally available digest-pinned image with Git and GNU timeout |
+| `environment` | Required | Read-only directory with `bin/python`, `bin/uv`, dependencies and `builder.json` |
+| `limits` | See container limits | CPU, memory, process and temporary storage caps |
+
+| Name in builder or merger settings | Default | Meaning |
+| --- | --- | --- |
+| `root` | Required | Private writable directory inside the sandbox |
+| `inputs` | Disabled | Enable direct inputs in the builder |
+| `inputs.models` | Empty | Approved paths to read-only model replicas |
+| `profiles` | None | Builder map from profile to fixed inputs, GPU, framework, image and declared model paths |
+
+The supplied sandbox mounts no models. It can build model-independent
+inputs only. Use `{"root":"/tmp/work","inputs":{"models":[]}}` in
+`builder.json`. Model-bound builds require a different isolated command
+that mounts the approved replicas read-only.
+
+## Site settings
+
+Every node the site lists must already hold every approved image in the
+worker account's local runtime store. Collectors and verifiers use
+`--pull=never`. Check all eligible nodes before enabling a digest, including
+any host that can verify a recovered result.
+
+Link `current` to the release. Place `site.json` and a link to
+`current/collection-worker.sh` together in the site directory. For ROCm
+Slurm allocations link `allocated-devices` there to
+`current/allocated-devices.py`. Slurm runs a spooled launcher in this
+directory. It puts the site's trusted `bin` first on the search path before
+mapping devices. A forced SSH command should check the requested gateway
+name and run `simopus-collection-daemon site serve` with the absolute path
+to `site.json`.
+
+| Name | Default | Meaning |
+| --- | --- | --- |
+| `backend` | Required | `direct` or `slurm` |
+| `root`, `scratch` | Required | Durable bundles and receipts, and writable attempt workspace |
+| `worker` | Required | Absolute path to the launcher link |
+| `nodes` | No named placement | Allowlist for explicit node names. Restrict unpinned scheduling separately in Slurm |
+| `gpu`, `gpu_count` | Required GPU class, no Slurm capacity check | GPU product and available count. Direct sites require both |
+| `images` | Empty | Approved execution images pinned by digest |
+| `runtime` | `podman` | Site container runtime, `podman` or `docker` |
+| `verification_runtime` | Site runtime | Container runtime used during recovery |
+| `profiles` | No automatic profiles | Approved names. If omitted, preinstalled profiles remain available |
+| `direct_inputs` | False | Allow submitted configs and plans |
+| `model_mounts` | Empty | Bundle model path to local read-only replica path |
+| `scratch_lifetime` | Persistent | Use `allocation` when scratch disappears at job end. Missing staged data then requires attention |
+| `python_overlay` | None | Canonical directory mounted read-only at `/perfctl/python` and added to Python's search path |
+| `engine_env` | Empty | Allowed measurement engine overrides listed below |
+| `group_add` | Empty | Additional measurement groups. Podman's `keep-groups` must stand alone |
+
+### Direct sites
+
+| Name | Default | Meaning |
+| --- | --- | --- |
+| `isolated` | Required | True on a dedicated machine, false for shared single-GPU operation |
+| `direct_node`, `devices` | Required on both | Local node identifier and list of assigned device paths |
+| `idle_check` | Required on shared sites only | Absolute path to an executable that receives the selected device paths |
+| `minutes` | 15 | Wall time per direct worker step. Verification also has a two-minute cap |
+
+A shared site requires Docker for measurement and recovery, one GPU,
+`/dev/kfd` and its render device. The detached worker runs the idle check
+under the slot lock just before measurement. Exit 0 allows launch, 1
+means busy and other exit codes indicate an error. Busy devices and scan
+timeouts keep the same attempt waiting until idle or cancelled.
+
+The supplied `allocated-devices.py` samples the selected GPUs three times
+when passed device paths. It checks engine activity, KFD queues, per-process
+VRAM and at least 1 GiB of unexplained VRAM. A scan cannot reserve a GPU.
+
+### Slurm sites
+
+| Name | Default | Meaning |
+| --- | --- | --- |
+| `account`, `partition`, `qos`, `reservation` | Scheduler defaults | Allocation account, GPU partition, service class and reservation |
+| `minutes`, `mem`, `cpus_per_task` | Scheduler defaults | Wall time, memory size and CPU count for GPU work |
+| `gpu_gres_type` | Untyped | GPU type passed with the requested count |
+| `whole_node` | False | Require a full GPU load matching capacity and request exclusive use |
+| `overrides` | None | Allowed partition and reservation lists and upper bounds for minutes, memory and CPUs |
+| `scontrol_status` | False | Consult the controller for missing accounting records while it still retains the job |
+| `inherit_slurm_cgroup` | False | Keep rootless Podman in the allocation and verify cgroup identity |
+| `verify_rocm_devices` | False | Verify KFD and the exact number of allocated render devices |
+
+### Host measurements
+
+| Name | Default | Meaning |
+| --- | --- | --- |
+| `host_measurement`, `host_gpu_visible` | False | Both must be true for CPU measurements with GPU visibility |
+| `host_cpus`, `host_numa` | Unset | Fixed CPU list and NUMA node for host measurements |
+| `host_cpu_count` | Fixed placement | Select this many CPUs dynamically in one NUMA node. Requires Slurm, Podman and inherited cgroups |
+| `host_cpus_per_task` | `host_cpu_count` | CPU allocation covering dynamic placement |
+| `host_partition` | Required on Slurm for host work | Partition for CPU measurements |
+| `host_gpus` | None requested | Set to 1 to allocate one visible GPU for host work |
+
+### Container limits
+
+| Name | Default | Meaning |
+| --- | --- | --- |
+| `limits.tmpfs` | `12g` | Bound writable `/tmp` on the read-only root |
+| `limits.cpus`, `limits.pids` | 8, 1024 | CPU and process limits for direct sites and Docker sandboxes |
+| `limits.memory` | `32g` | Memory limit for direct sites and Docker sandboxes |
+| `shm_size` | `8g` | Site container shared memory size. Null leaves it to the runtime |
+
+On direct sites, the 32 GiB limit also covers pages used in the 12 GiB
+temporary filesystem and 8 GiB shared memory mount. Large models may need
+a higher limit. On Slurm, use scheduler CPU and memory limits. Only
+`limits.tmpfs` applies there.
+
+## Commands
+
+Run `simopus-collection-daemon COMMAND --help` for arguments. A submission
+takes one config, full plan or approved profile and a source revision.
+
+| Command | Default | Meaning |
+| --- | --- | --- |
+| `serve` | `/etc/simopus-collection-daemon/daemon.json` | Start the daemon using the selected configuration |
+| `submit` | Explicit request ID | Admit a collection or recognize an identical submission |
+| `collect` | Derived ID, 30-second polling | Submit, wait and fetch to the output directory |
+| `status` | All requests | Show progress. Use `--json` for detail |
+| `wait` | 30-second polling, no deadline | Follow a request until a terminal state or client timeout |
+| `failures` | All requests | Show failures and operator diagnostics |
+| `fetch` | New output directory | Download and verify files by size and digest |
+| `confirm` | Explicit artifact | Record delivery after saving the result |
+| `retry` | Current site | Give request, task and previous attempt ID. Choose a node or change sites |
+| `reroute` | All eligible tasks | Move work that has yet to start to the named site |
+| `cancel` | Entire request | Cancel the request or give both task and attempt |
+| `backup` | Same config as serve | Copy the scheduler database consistently to a new file |
+| `site serve` | One request | Serve the restricted SSH gateway on standard input and output |
+| `site work` | Named attempt | Execute the site's assigned work under the launcher |
+| `site prime-models` | All configured mounts | Hash reviewed replicas before a job |
+| `site attest` | Explicit decision and evidence | Record verified non-submission or loss after checking the scheduler and scratch |
+| `site recipe` | Named profile | Compute the builder's recipe digest |
+| `site builder`, `site merger` | One invocation | Build a bundle or merge databases inside isolation |
+| `site sandbox` | Explicit role | Launch the supplied offline Docker builder or merger |
+
+| Client exit status | Meaning |
+| --- | --- |
+| `0` | Success, including a wait ending ready or delivered |
+| `1` | Refusal, local error or collection requiring attention |
+| `2` | Cancelled wait or invalid argument syntax |
+| `69` | Daemon unreachable |
+| `75` | Wait deadline elapsed. The request can still be active |
 
 ## Workflows and environment
 
 `collect.yml` submits, waits, fetches and confirms the uploaded artifact.
-`collect-cancel.yml` cancels a request or its named task and attempt. Both
-invoke the installed client. GitHub logs step environments, so use site aliases
-and keep node, partition and reservation choices in the site settings or
-the operator CLI. Treat all workflow inputs as public. Assign dedicated runners the `collect-short`
-or `collect-wait` label and restrict which jobs may use them.
+`collect-cancel.yml` cancels a request or a named task and attempt. Both
+invoke the installed client. GitHub logs step environments. Treat inputs
+as public and use site aliases. Keep node, partition and reservation
+choices in site settings or the operator CLI. Assign dedicated runners
+the `collect-short` or `collect-wait` label and restrict access to them.
 
-| Variable | Purpose |
-| --- | --- |
-| `SIMOPUS_COLLECTION_SOCKET` | Client socket path, overridden by `--socket` |
-| `SIMOPUS_COLLECTION_DEVICES` | Comma-separated device paths supplied by the allocation helper |
-| `SIMOPUS_COLLECTION_MODEL_HASH_WORKERS` | Number of parallel hash workers for model files, default 1 |
-| `SIMOPUS_COLLECTION_TIMEOUT` | Deadline in seconds passed by the daemon to its isolated commands |
-| `SIMOPUS_COLLECTION_SOURCE` | Full clone for the collection integration tests |
-| `SIMOPUS_PERFDB_DIR`, `SIMOPUS_SCRATCH_DIR`, `SIMOPUS_CACHE_DIR` | Bundle and attempt paths set by the worker |
-
-The workflows set their own step inputs, wait limits and artifact metadata.
-The client reads GitHub's standard run and repository variables for provenance.
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `SIMOPUS_COLLECTION_SOCKET` | Daemon socket default | Client socket, overridden by `--socket` |
+| `SIMOPUS_COLLECTION_DEVICES` | Empty | Comma-separated device paths set by the launcher for Slurm |
+| `SIMOPUS_COLLECTION_MODEL_HASH_WORKERS` | 1 | Parallel hash workers, 1 to 32, limited by CPU affinity |
+| `SIMOPUS_COLLECTION_TIMEOUT` | 1800 seconds | Isolation deadline supplied to the offline commands |
+| `SIMOPUS_COLLECTION_SOURCE` | Unset | Full clone for the integration tests |
+| `SIMOPUS_PERFDB_DIR` | `/perfctl/work` in the worker | Attempt database directory. Builder and merger use the bundle root |
+| `SIMOPUS_SCRATCH_DIR`, `SIMOPUS_CACHE_DIR` | `/tmp/pc/s`, `/tmp/pc/c` | Worker scratch and cache directories |
+| `PATH`, `HOME`, `USER`, `LOGNAME` | Host values if present | Detached worker search path and account context |
+| `XDG_RUNTIME_DIR`, `TMPDIR` | Host values if present | Runtime session and temporary directory for the worker |
+| `DOCKER_HOST`, `CONTAINER_HOST` | Runtime defaults | Host-side Docker and Podman endpoints |
+| `SLURM_JOB_ID` | Unset | Allocation identity used by the launcher, worker and cgroup checks |
+| `SLURM_JOB_GPUS`, `SLURM_STEP_GPUS` | Unset | Physical job and step GPU ordinals from Slurm |
+| `ROCR_VISIBLE_DEVICES`, `HIP_VISIBLE_DEVICES` | Unset | Runtime visibility masks checked against the allocation |
+| `SGLANG_SET_CPU_AFFINITY` | No override | Engine override allowing `0` |
+| `GLOO_SOCKET_IFNAME`, `NCCL_SOCKET_IFNAME` | No override | Engine interface overrides allowing `lo` |
+| `MAX_JOBS` | No override | Engine build concurrency override from 1 to 32 |
+| `GITHUB_ACTIONS` | Unset | The value `true` selects workflow output and origin reporting |
+| `GITHUB_REPOSITORY`, `GITHUB_REPOSITORY_ID` | Unset | Repository name and numeric origin ID |
+| `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT` | Unset | Workflow execution and attempt used for submission and delivery |
+| `GITHUB_REF`, `GITHUB_SHA` | Unset | Workflow ref and commit |
+| `GITHUB_ACTOR`, `GITHUB_WORKFLOW` | Unset | Originating actor and workflow name |
+| `GITHUB_OUTPUT`, `GITHUB_STEP_SUMMARY` | Unset | Files receiving wait status and the public step summary |

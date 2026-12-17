@@ -335,6 +335,17 @@ def unpack_bundle(temporary, incoming, intent):
     return candidate, check, meta
 
 
+def check_installation(meta, settings, mounts):
+    require(
+        meta["image"] in settings.get("images", []) and meta["image"],
+        "unapproved execution image",
+    )
+    require(
+        set(meta["model_paths"].values()) <= mounts.keys(),
+        "unapproved model mount",
+    )
+
+
 def install(folder, intent, incoming, settings):
     """Materialize verified plain files in a private sibling, then publish once."""
     folder.parent.mkdir(parents=True, exist_ok=True)
@@ -344,15 +355,7 @@ def install(folder, intent, incoming, settings):
         except (ValueError, TypeError, KeyError, EOFError, tarfile.TarError) as exc:
             raise BundleTransferError("unverified bundle transfer") from exc
         mounts = settings.get("model_mounts", {})
-        if settings["backend"] != "manual":
-            require(
-                meta["image"] in settings.get("images", []) and meta["image"],
-                "unapproved execution image",
-            )
-            require(
-                set(meta["model_paths"].values()) <= mounts.keys(),
-                "unapproved model mount",
-            )
+        check_installation(meta, settings, mounts)
         verify_models(meta, mounts, cache=Path(settings["root"]) / "verified-models")
         for root, _, _ in os.walk(candidate, topdown=False):
             sync(root)

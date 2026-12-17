@@ -5,13 +5,12 @@ import hashlib
 import os
 import re
 import shlex
-import stat
 import struct
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from .common import encode, publish, read, require, stream_digest
+from .common import encode, open_regular, publish, read, require, stream_digest
 
 
 def fingerprint(value):
@@ -56,11 +55,11 @@ def verity_measurement(fd):
 
 def content_digest(file, observed, cache):
     # Measure and read the same descriptor even if a path is replaced.
-    fd = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as stream:
+    with open_regular(file) as stream:
+        fd = stream.fileno()
         info = os.fstat(fd)
         require(
-            stat.S_ISREG(info.st_mode) and os.path.samestat(info, observed),
+            os.path.samestat(info, observed),
             "model file changed before hashing",
         )
         measured = verity_measurement(fd) if cache is not None else None

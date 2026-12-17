@@ -164,5 +164,9 @@ def test_invalid_model_receipt_cannot_seal(job, monkeypatch, field):
     else:
         path.write_bytes(encode(read(path) | {field: None}))
     monkeypatch.setattr(worker, "collect", no_compute)
-    assert site.recover(intent)["state"] == "STAGED"
+    result = site.recover(intent)
+    if field in ("attempt", "model_proof", "result"):
+        assert result["state"] == "FAILED" and not result["retryable"]
+    else:
+        assert result["state"] == "STAGED"
     assert not (folder / "complete.json").exists()

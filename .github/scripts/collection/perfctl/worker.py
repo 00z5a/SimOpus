@@ -5,11 +5,9 @@ import json
 import os
 import re
 import shutil
-import signal
 import sqlite3
 import stat
 import subprocess
-import sys
 import tempfile
 import time
 from contextlib import closing, contextmanager
@@ -28,12 +26,13 @@ from .common import (
     require,
     sync,
 )
-from .containers import bounded_run, identity, managed, resource_limits
+from .containers import bounded_run, managed, resource_limits, run_options, stop_process
 from .delivery import MAX_DATABASE, MAX_INPUT
 from .models import fingerprint, inputs, verify_models
 
 LOG_LIMIT = 1 << 20
 VERIFY_TIMEOUT = 120
+RUNTIMES = ("podman", "docker")
 CONTAINER_ROOT = Path("/perfctl/bundle")
 CONTAINER_WORK = Path("/perfctl/work")
 HOST_BOUND = ".perfctl-host-bound"
@@ -153,7 +152,16 @@ def binding_verified(work):
         return False
 
 
-SQL_SECONDS = 30
+SQL_SECONDS = 300
+
+
+class DatabaseTimeout(TimeoutError):
+    """Keep the original bytes for a later verification pass."""
+
+
+def sql_deadline(size):
+    # Allow a slow scan on shared storage, with extra time per full 8 MiB.
+    return time.monotonic() + SQL_SECONDS + size // (8 << 20)
 
 
 @contextmanager
@@ -162,7 +170,8 @@ def database(path, *, sealed=True):
     require(has_receipt(path), "missing SQLite database")
     uri = path.resolve().as_uri() + "?mode=ro" + ("&immutable=1" if sealed else "")
     with closing(sqlite3.connect(uri, uri=True)) as con:
-        deadline = time.monotonic() + SQL_SECONDS
+        deadline = sql_deadline(path.stat().st_size)
+        con.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 64 << 20)
         con.set_progress_handler(lambda: time.monotonic() >= deadline, 10000)
         try:
             con.execute("PRAGMA trusted_schema=OFF")
@@ -176,10 +185,15 @@ def database(path, *, sealed=True):
                 raise InvalidReceipt(
                     "expected ordinary tables for run, invocation and stack"
                 )
+            for table in ("run", "invocation", "stack"):
+                if any(
+                    row[-1] for row in con.execute(f"PRAGMA main.table_xinfo({table})")
+                ):
+                    raise InvalidReceipt(f"hidden or generated column in {table}")
             yield con
         except sqlite3.Error as exc:
             if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
-                raise InvalidReceipt("SQLite query limit exceeded") from exc
+                raise DatabaseTimeout("SQLite query limit exceeded") from exc
             raise
 
 
@@ -200,6 +214,7 @@ def validate(path, meta, job, spec, result):
             "invocation provenance mismatch",
         )
         plan = json.loads(text)
+        require(isinstance(plan, dict), "invocation.plan must be a JSON object")
         used = inputs(plan.get("launch", {}))
         expected = meta.get("model_paths", {})
         if "draft" not in used and spec["gpus"] == 0:
@@ -237,10 +252,6 @@ def validate(path, meta, job, spec, result):
 
 
 def gpu_idle(check, devices):
-    require(
-        isinstance(check, str) and Path(check).is_absolute(),
-        "use an absolute idle_check path",
-    )
     # Exit 1 means occupied. A failed check cannot authorize a launch.
     try:
         result = subprocess.run(
@@ -250,7 +261,9 @@ def gpu_idle(check, devices):
             stderr=subprocess.DEVNULL,
             timeout=10,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired:
+        return False
+    except OSError as exc:
         raise ValueError("GPU idle check failed") from exc
     require(result.returncode in (0, 1), "GPU idle check failed")
     return result.returncode == 0
@@ -267,7 +280,7 @@ def wall_time(site):
 def container_options(settings, *, measuring):
     """Validate the site's runtime policy on both sides of queue admission."""
     runtime = settings.get("runtime", "podman")
-    require(runtime in ("podman", "docker"), "invalid container runtime")
+    require(runtime in RUNTIMES, "invalid container runtime")
     inherit = settings.get("inherit_slurm_cgroup", False)
     require(
         type(inherit) is bool
@@ -351,27 +364,22 @@ def check_rocm_devices(devices, count):
 
 
 def approved_image(site, image):
-    if site.get("backend") in ("slurm", "direct"):
-        require(
-            isinstance(image, str)
-            and re.fullmatch(IMAGE, image)
-            and image in site.get("images", []),
-            "image not staged",
-        )
+    require(
+        isinstance(image, str)
+        and re.fullmatch(IMAGE, image)
+        and image in site.get("images", []),
+        "image not staged",
+    )
 
 
 def command(root, work, meta, args):
     # The collector persists its argv and worker paths in the database.
     # Keep host home directories out of those records.
-    source, output = (CONTAINER_ROOT, CONTAINER_WORK) if meta["image"] else (root, work)
+    require(meta["image"], "container image required")
+    source, output = CONTAINER_ROOT, CONTAINER_WORK
     env = environment(source, output)
     env.update(meta.get("runtime_env", {}))
     env["SIMOPUS_PERFDB_DIR"] = str(output)
-    env["SIMOPUS_SCRATCH_DIR"] = str(work / "scratch")
-    env["SIMOPUS_CACHE_DIR"] = str(work / "cache")
-    if not meta["image"]:
-        require(meta.get("backend") == "manual", "container image required")
-        return [sys.executable, "-B", *args], env
     # Only the read-only bundle, checkpoint and this attempt's scratch enter the container.
     runtime = meta.get("runtime", "podman")
     backend = meta.get("backend")
@@ -407,12 +415,7 @@ def command(root, work, meta, args):
         python = ["-I", "-S", "-B", "-c", CHECK_CGROUP, slurm_cgroup(), *python]
     cmd += [
         "run",
-        *identity("collect" if measuring else "verify"),
-        "--rm",
-        "--pull=never",
-        "--network=none",
-        "--cap-drop=ALL",
-        "--security-opt=no-new-privileges",
+        *run_options("collect" if measuring else "verify"),
         *options,
         "-v",
         f"{root}:{source}:ro",
@@ -424,7 +427,6 @@ def command(root, work, meta, args):
     if overlay := meta.get("python_overlay"):
         cmd.extend(["-v", f"{overlay}:/perfctl/python:ro"])
         env["PYTHONPATH"] += ":/perfctl/python"
-    cmd.extend(["--user", f"{os.getuid()}:{os.getgid()}"])
     if runtime == "podman":
         cmd.extend(["--http-proxy=false", "--userns=keep-id"])
     if measuring:
@@ -454,8 +456,7 @@ def command(root, work, meta, args):
         else:
             allocated = os.getenv("SIMOPUS_COLLECTION_DEVICES")
             devices = allocated.split(",") if allocated else []
-        if backend in ("direct", "slurm"):
-            require(isinstance(devices, list) and devices, "missing allocated devices")
+        require(isinstance(devices, list) and devices, "missing allocated devices")
         if (count := meta.get("rocm_device_count")) is not None:
             check_rocm_devices(devices, count)
         for dev in devices:
@@ -480,38 +481,53 @@ def command(root, work, meta, args):
     return cmd, host_env
 
 
+class CollectionTimeout(subprocess.TimeoutExpired):
+    """Only the worker's measurement deadline expired."""
+
+
 def collect(cmd, env, work, dest, seconds):
     deadline = time.monotonic() + seconds if seconds is not None else None
-    with (work / "stdout").open("wb") as out, (work / "stderr").open("wb") as err:
-        with (
-            subprocess.Popen(
-                cmd,
-                cwd=work,
-                env=env,
-                stdout=out,
-                stderr=err,
-                start_new_session=deadline is not None,
-            ) as proc,
-            managed(cmd, env),
-        ):
+    with (
+        (work / "stdout").open("wb") as out,
+        (work / "stderr").open("wb") as err,
+        managed(cmd, env),
+        subprocess.Popen(
+            cmd, cwd=work, env=env, stdout=out, stderr=err, start_new_session=True
+        ) as proc,
+    ):
+        try:
             if deadline is None:
                 return proc.wait()
             while proc.poll() is None:
                 remaining = deadline - time.monotonic()
-                if remaining <= 0 or (dest / "cancel.json").exists():
-                    # Stop the client first so it cannot race the final forced removal.
-                    os.killpg(proc.pid, signal.SIGTERM)
-                    try:
-                        proc.wait(timeout=1)
-                    except subprocess.TimeoutExpired:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                        proc.wait()
-                    return 124 if remaining <= 0 else 1
+                if remaining <= 0:
+                    raise CollectionTimeout(cmd, seconds)
+                if (dest / "cancel.json").exists():
+                    return 1
                 try:
                     return proc.wait(timeout=min(remaining, 1))
                 except subprocess.TimeoutExpired:
                     continue
             return proc.returncode
+        finally:
+            # Stop the client before forced removal, including on SIGTERM.
+            stop_process(proc, group=True)
+
+
+def log_tail(path, limit):
+    with open_regular(path) as source:
+        offset = max(0, os.fstat(source.fileno()).st_size - limit)
+        source.seek(offset)
+        return source.read(limit), offset
+
+
+def report_line(path):
+    # Include the delimiters on both sides so a truncated suffix cannot pass.
+    tail, offset = log_tail(path, MAX_INPUT + 2)
+    _, separator, line = tail.rstrip(b"\n").rpartition(b"\n")
+    if (offset and not separator) or len(line) > MAX_INPUT:
+        raise InvalidReceipt("stdout report exceeds size limit")
+    return line
 
 
 def save_stderr(work, dest):
@@ -520,11 +536,9 @@ def save_stderr(work, dest):
         target = dest / "stderr"
         if os.path.lexists(target):
             return
-        with open_regular(work / "stderr") as source:
-            size = os.fstat(source.fileno()).st_size
-            if size:
-                source.seek(max(0, size - LOG_LIMIT))
-                publish(target, io.BytesIO(source.read(LOG_LIMIT)))
+        tail, _ = log_tail(work / "stderr", LOG_LIMIT)
+        if tail:
+            publish(target, io.BytesIO(tail))
     except (OSError, ValueError):
         # Missing or conflicting diagnostics must never change the retry policy.
         pass
@@ -539,7 +553,10 @@ def receipt_bytes(path):
 
 
 def receipt_json(path):
-    return json.loads(receipt_bytes(path))
+    try:
+        return json.loads(receipt_bytes(path))
+    except (ValueError, RecursionError) as exc:
+        raise InvalidReceipt(f"invalid JSON in {path.name}") from exc
 
 
 def copy_database(source, target, remaining):
@@ -579,7 +596,13 @@ def private_snapshot(work, folder):
             database(folder / filename, sealed=False) as db,
             closing(sqlite3.connect(snapshot)) as copy,
         ):
-            db.backup(copy)
+            deadline = sql_deadline(MAX_DATABASE - remaining)
+
+            def progress(*_):
+                if time.monotonic() >= deadline:
+                    raise DatabaseTimeout("SQLite backup limit exceeded")
+
+            db.backup(copy, pages=256, progress=progress)
         return snapshot
     return None
 
@@ -609,16 +632,18 @@ def successful_report(result):
 
 def collector_receipt(dest, work, intent):
     """Recover only an explicit success report with its pre-collection proof."""
-    path = dest / "collector.json"
-    if not has_receipt(path):
-        path = work / "collector.json"
-        if not has_receipt(path):
-            require(
-                not has_receipt(dest / "models-verified.json"),
-                "missing verified collector receipt",
-            )
-            return None
-    record = receipt_json(path)
+    for path in (dest / "collector.json", work / "collector.json"):
+        try:
+            record = receipt_json(path)
+            break
+        except FileNotFoundError:
+            continue
+    else:
+        require(
+            not has_receipt(dest / "models-verified.json"),
+            "missing verified collector receipt",
+        )
+        return None
     require(
         isinstance(record, dict)
         and record.keys() == {"attempt", "bundle", "result", "model_proof"}
@@ -634,9 +659,13 @@ def collector_receipt(dest, work, intent):
         ),
         "invalid collector receipt",
     )
-    if has_receipt(dest / "models.json"):
+    try:
+        proof = receipt_json(dest / "models.json")
+    except FileNotFoundError:
+        pass
+    else:
         require(
-            record["model_proof"] == read(dest / "models.json"),
+            record["model_proof"] == proof,
             "collector proof differs from admission",
         )
     if path.parent == work:
@@ -644,15 +673,36 @@ def collector_receipt(dest, work, intent):
     return record
 
 
+# Extended result codes keep the primary SQLite cause in the low byte.
+STORAGE_ERRORS = {
+    sqlite3.SQLITE_BUSY,
+    sqlite3.SQLITE_LOCKED,
+    sqlite3.SQLITE_IOERR,
+    sqlite3.SQLITE_CANTOPEN,
+    sqlite3.SQLITE_NOMEM,
+    sqlite3.SQLITE_FULL,
+    sqlite3.SQLITE_READONLY,
+    sqlite3.SQLITE_PROTOCOL,
+}
+
+
 def execute(root, scratch, dest, intent, **options):
     try:
         return _execute(root, scratch, dest, intent, **options)
     except InvalidReceipt as exc:
-        failure = dict(
-            state="FAILED", attempt=intent["attempt"], retryable=False, reason=str(exc)
-        )
-        publish(Path(dest) / "failed.json", failure)
-        return failure
+        reason = str(exc)
+    except DatabaseTimeout as exc:
+        return {"state": "STAGED", "reason": str(exc)}
+    except (sqlite3.Error, MemoryError) as exc:
+        code = getattr(exc, "sqlite_errorcode", None)
+        if code is None or code & 255 in STORAGE_ERRORS:
+            return {"state": "STAGED", "reason": "SQLite verification unavailable"}
+        reason = f"invalid PerfDB database: {exc}"
+    failure = dict(
+        state="FAILED", attempt=intent["attempt"], retryable=False, reason=reason
+    )
+    publish(Path(dest) / "failed.json", failure)
+    return failure
 
 
 def _execute(
@@ -717,10 +767,12 @@ def _execute(
     path = dest / "perfdb.sqlite"
     collected = dest / "collected.json"
     cache = Path(site["root"]) / "verified-models" if "root" in site else None
-    if resume_only:
-        has_receipt(work / "collector.json")
-        has_receipt(work / "result.json")
-    receipt = collector_receipt(dest, work, intent) if meta.get("models") else None
+    if resume_only and not meta.get("models") and has_receipt(work / "collector.json"):
+        raise InvalidReceipt("unexpected collector.json without model inputs")
+    try:
+        receipt = collector_receipt(dest, work, intent) if meta.get("models") else None
+    except ValueError as exc:
+        raise InvalidReceipt(f"invalid collector.json: {exc}") from exc
     result = receipt["result"] if receipt else None
     if not collected.exists() or not path.exists():
         record = read(transfer) if transfer.exists() else {}
@@ -730,7 +782,15 @@ def _execute(
             result = record.get("result")
         if not receipt and collected.exists():
             result = read(collected)
-        if not result and not has_receipt(work / "result.json"):
+        if not result:
+            try:
+                result = receipt_json(work / "result.json")
+            except FileNotFoundError:
+                pass
+            else:
+                if not successful_report(result):
+                    raise InvalidReceipt("invalid collector report in result.json")
+        if not result:
             if (
                 resume_only
                 or transfer.exists()
@@ -750,13 +810,8 @@ def _execute(
                 "--perfdb-dir",
                 str(work),
             ]
-            if meta["image"]:
-                args += ["--image", meta["image"]]
-            bound_host = (
-                not spec["gpus"]
-                and bool(meta["image"])
-                and meta["inherit_slurm_cgroup"]
-            )
+            args += ["--image", meta["image"]]
+            bound_host = not spec["gpus"] and meta["inherit_slurm_cgroup"]
             try:
                 count = rocm_device_count(site, spec["gpus"], meta["image"])
                 measurement = dict(meta, rocm_device_count=count)
@@ -765,13 +820,6 @@ def _execute(
                 ):
                     measurement["placement"] = host_placement(site, meta["image"])
                 cmd, env = command(root, work, measurement, args)
-                if check := site.get("idle_check"):
-                    devices = (
-                        site["devices"]
-                        if direct
-                        else os.environ["SIMOPUS_COLLECTION_DEVICES"].split(",")
-                    )
-                    require(gpu_idle(check, devices), "GPU busy before measurement")
             except ValueError as error:
                 return fail(str(error), retryable=False)
             try:
@@ -782,16 +830,27 @@ def _execute(
                     retryable=False,
                 )
                 raise
+            try:
+                if direct and site.get("isolated") is False:
+                    # Keep the claim and the slot while the shared GPU is busy.
+                    # No started fence or scratch exists until the scan succeeds.
+                    while not gpu_idle(site["idle_check"], site["devices"]):
+                        if direct and (dest / "cancel.json").exists():
+                            return fail("cancelled before measurement", retryable=False)
+                        time.sleep(2)
+            except ValueError as error:
+                return fail(str(error), retryable=False)
+            if direct and (dest / "cancel.json").exists():
+                return fail("cancelled before measurement", retryable=False)
             # This fence lives outside scratch and survives allocation loss.
             (dest / "started").mkdir()
             sync(dest)
             work.mkdir(parents=True, exist_ok=False)
             (work / "cache").mkdir()
             (work / "scratch").mkdir()
-            if meta["image"]:
-                # Pre-create the non-root AITER user JIT dir so imports never
-                # copy root-only cache files from an upstream ROCm image.
-                (work / ".aiter/jit/build").mkdir(parents=True)
+            # Pre-create the non-root AITER user JIT dir so imports never
+            # copy root-only cache files from an upstream ROCm image.
+            (work / ".aiter/jit/build").mkdir(parents=True)
             with database(root / "perfdb.sqlite") as seed:
                 require(
                     not seed.execute("select 1 from run").fetchone()
@@ -801,6 +860,10 @@ def _execute(
             shutil.copyfile(root / "perfdb.sqlite", work / "perfdb.sqlite")
             try:
                 code = collect(cmd, env, work, dest, wall_time(site))
+            except CollectionTimeout:
+                failure = fail("direct collection time limit exceeded", retryable=False)
+                save_stderr(work, dest)
+                return failure
             except OSError:
                 return fail("collector runtime unavailable", retryable=False)
             # numactl can fail with status 1 before Podman starts. Only the
@@ -811,11 +874,7 @@ def _execute(
                 save_stderr(work, dest)
                 return failure
             if code:
-                if direct and code == 124:
-                    failure = fail(
-                        "direct collection time limit exceeded", retryable=False
-                    )
-                elif meta["image"] and code in (125, 126, 127):
+                if code in (125, 126, 127):
                     failure = fail(
                         "container launch failed, inspect site runtime", retryable=False
                     )
@@ -825,15 +884,13 @@ def _execute(
                 return failure
             # The container has exited, but it could replace its output files
             # while it had the scratch mount. Only read regular files here.
-            if not has_receipt(work / "stdout"):
-                return fail("missing CLI result")
             try:
-                result = json.loads(
-                    receipt_bytes(work / "stdout").rstrip(b"\n").rpartition(b"\n")[2]
-                )
+                result = json.loads(report_line(work / "stdout"))
                 require(successful_report(result), "invalid CLI result")
+            except FileNotFoundError:
+                return fail("missing CLI result")
             except ValueError:
-                return fail("invalid CLI result")
+                return fail("invalid CLI result", retryable=False)
             # The CLI succeeded. Fence scheduler failures before SQLite backup
             # or the potentially long second pass over the model tree.
             if verified:
@@ -855,10 +912,8 @@ def _execute(
                     fallback = work / "collector.json"
                 else:
                     fallback = work / "result.json"
-                has_receipt(fallback)
                 publish(fallback, receipt or result)
                 raise
-        result = result or receipt_json(work / "result.json")
         if not receipt and not transfer.exists():
             publish(transfer, {"result": result})
         if not path.exists():
@@ -904,12 +959,8 @@ def _execute(
     result = read(collected)
     try:
         plan, stack = validate(path, meta, job, spec, result)
-    except sqlite3.OperationalError:
-        # A temporary lock or storage error says nothing about row coverage.
-        # Preserve the staged bytes and let a later recovery retry the read.
-        return {"state": "STAGED", "reason": "SQLite verification unavailable"}
-    except (ValueError, KeyError, TypeError, sqlite3.DatabaseError):
-        return fail("invocation, platform, run or input validation failed")
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
+        return fail(f"invalid PerfDB invocation or run: {exc}", retryable=False)
     # Verify a disposable copy. Keep captured bytes immutable even if a verifier writes.
 
     scratch.mkdir(parents=True, exist_ok=True)
