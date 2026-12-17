@@ -9,6 +9,6 @@ jobs:
     uses: ./.github/workflows/collect.yml
     with:
       config: .github/scripts/collection/gemm.yaml
-      simopus_revision: '050aac25367859e49a032155c044e7a3bcd6dde8'
+      simopus_revision: '7d4f6e8a10d9d0636d66663d945ac10818bca3a5'
       simopus_ref: ci/collection-daemon
       retries: '0'

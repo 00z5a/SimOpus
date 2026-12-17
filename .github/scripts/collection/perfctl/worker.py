@@ -1,5 +1,6 @@
 """One isolated allocation. The scheduler never needs the controller to finish."""
 
+import errno
 import io
 import json
 import os
@@ -569,6 +570,31 @@ def copy_database(source, target, remaining):
     return remaining
 
 
+@contextmanager
+def snapshot_directory(dest):
+    temporary = tempfile.TemporaryDirectory(dir=dest)
+    try:
+        yield Path(temporary.name)
+    finally:
+        try:
+            temporary.cleanup()
+        except OSError as exc:
+            # Network storage can still report directory entries after unlink.
+            # Retry only the empty directory removal, never the copy or measurement.
+            if exc.errno != errno.ENOTEMPTY or exc.filename != temporary.name:
+                raise
+            for delay in (0.1, 0.5, 1):
+                time.sleep(delay)
+                try:
+                    os.rmdir(temporary.name)
+                    break
+                except OSError as error:
+                    if error.errno != errno.ENOTEMPTY:
+                        raise
+            else:
+                raise
+
+
 def private_snapshot(work, folder):
     """Keep SQLite, its sidecars and backup writes outside collector scratch."""
     snapshot = folder / "snapshot.sqlite"
@@ -917,8 +943,8 @@ def _execute(
         if not receipt and not transfer.exists():
             publish(transfer, {"result": result})
         if not path.exists():
-            with tempfile.TemporaryDirectory(dir=dest) as tmp:
-                snapshot = private_snapshot(work, Path(tmp))
+            with snapshot_directory(dest) as tmp:
+                snapshot = private_snapshot(work, tmp)
                 if snapshot is None:
                     return {"state": "STAGED", "reason": "missing measurement copy"}
                 publish(dest / "copy.json", {"digest": digest(snapshot)})
