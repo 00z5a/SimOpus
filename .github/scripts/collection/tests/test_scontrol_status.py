@@ -86,7 +86,7 @@ def test_controller_answer_must_name_this_attempt_and_job(silent):
     assert gate.observe(intent)["state"] == "UNKNOWN"
 
 
-def test_completed_without_a_result_still_needs_an_operator(silent):
+def test_site_reports_unknown_for_completion_without_a_result(silent):
     gate, intent, commands, site = silent
     site["scontrol_status"] = True
     executable(

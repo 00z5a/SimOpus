@@ -1239,10 +1239,18 @@ def test_restart_after_transfer_marker_failure_and_loss_of_allocation_scratch(
     assert task(daemon)["status"] == "STAGED" and (folder / "staged.json").is_file()
     daemon.store.close()
     shutil.rmtree(work)
-    queue.set(300, "COMPLETED")
+    # Accounting still has the original PENDING record when the daemon returns.
     daemon = start(sites={"test": site})
-    for _ in range(3):
-        daemon.round()
+    daemon.round()
+    waiting = task(daemon)
+    assert (waiting["status"], waiting["attempts"], waiting["remaining"]) == (
+        "STAGED",
+        1,
+        2,
+    )
+    assert not (folder / "failed.json").exists()
+    queue.set(300, "FAILED")
+    daemon.round()
     after = task(daemon)
     assert (after["status"], after["attempts"], after["remaining"]) == (
         "NEEDS_ATTENTION",
@@ -1252,7 +1260,7 @@ def test_restart_after_transfer_marker_failure_and_loss_of_allocation_scratch(
     assert after["reason"] == "missing collector report"
     assert folders(site) == [aid] and not read(folder / "failed.json")["retryable"]
     assert len(queue.calls("sbatch")) == 1 and queue.calls("scancel") == []
-    assert queue.calls("sacct") == ["-X -n -P -o JobIDRaw,Comment,State -j 300"] * 2
+    assert queue.calls("sacct") == ["-X -n -P -o JobIDRaw,Comment,State -j 300"] * 3
     assert queue.calls("squeue") == [f"--noheader --name=pc-{aid} --format=%i|%k|%T"]
 
 
