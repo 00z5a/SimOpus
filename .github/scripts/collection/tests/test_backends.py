@@ -1,0 +1,309 @@
+"""Run real site workers under disposable local transports and batch commands."""
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from conftest import executable, staged
+from perfctl import worker
+from perfctl.common import read
+from perfctl.site import Site
+from perfctl.worker import command
+
+
+def native_site(lab, tmp_path, monkeypatch, backend):
+    cfg, s, rev, *_ = lab
+    settings = tmp_path / "site.json"
+    worker = tmp_path / "worker"
+    s.update(
+        backend=backend,
+        worker=str(worker),
+        partition="compute",
+        gpu_count=4,
+        isolated=True,
+        direct_node="node1",
+        account="lab",
+    )
+    settings.write_text(json.dumps(s))
+    monkeypatch.chdir(Path(__file__).resolve().parents[1])
+    executable(worker, f"""
+unset PERFCTL_DEVICES
+if test -x {tmp_path}/allocated-devices; then
+    PERFCTL_DEVICES=$({tmp_path}/allocated-devices) || PERFCTL_DEVICES=
+    export PERFCTL_DEVICES
+fi
+exec {sys.executable} -m perfctl work {settings} "$1"
+""")
+    monkeypatch.setenv("PATH", str(tmp_path) + ":" + os.environ["PATH"])
+    return cfg, s, rev
+
+
+def wait_for(path):
+    until = time.monotonic() + 20
+    while not path.exists() and time.monotonic() < until:
+        time.sleep(0.05)
+    assert path.is_file(), path.name
+
+
+def test_detached_direct_site_survives_disconnect(lab, tmp_path, monkeypatch):
+    cfg, s, rev = native_site(lab, tmp_path, monkeypatch, "direct")
+    settings = tmp_path / "site.json"
+    go = tmp_path / "release"
+    executable(
+        Path(s["worker"]),
+        f"while [ ! -f {go} ]; do sleep .05; done\n"
+        f'exec {sys.executable} -m perfctl work {settings} "$1"',
+    )
+    gate = Site(s)
+    one = staged(lab)
+    two = staged(lab, attempt="c" * 32)
+    aid, other = one["attempt"], two["attempt"]
+    folder = Site(s).folder(aid)
+    try:
+        assert gate.submit(one)["state"] == "RUNNING"
+        assert (
+            gate.submit(two)["state"] == "WAITING_FOR_SLOT"
+        )
+        assert not (Site(s).folder(other) / "claimed").exists()
+    finally:
+        go.touch()
+    del gate
+    wait_for(folder / "complete.json")
+    assert Site(s).observe(one)["state"] == "SEALED"
+    Site(s).submit(two)
+    wait_for(Site(s).folder(other) / "complete.json")
+
+
+def test_batch_worker_can_finish_without_controller(
+    lab, tmp_path, monkeypatch
+):
+    cfg, s, rev = native_site(lab, tmp_path, monkeypatch, "slurm")
+    executable(tmp_path / "sacct", "exit 0")
+    executable(tmp_path / "squeue", "exit 0")
+    executable(
+        tmp_path / "sbatch",
+        f"""printf '%s\\n' "$@" > {tmp_path}/args
+echo 441""",
+    )
+    a = staged(lab)
+    Site(s).submit(a)
+    folder = Site(s).folder(a["attempt"])
+    assert read(folder / "job.json") == "441"
+    receipt = tmp_path / "args"
+    args = receipt.read_text()
+    assert "perfctl-" + a["attempt"] in args
+    assert "--nodelist=node1" in args and "--partition=compute" in args
+    assert "--account=lab" in args
+    assert "--exclusive" not in args
+    assert "--gpus=1" in args
+    subprocess.run(args.splitlines()[-2:], env={**os.environ, "SLURM_JOB_ID": "441"}, check=True)
+    assert read(folder / "complete.json")["state"] == "SEALED"
+def test_policy_checks_resources_before_any_claim(lab, tmp_path, monkeypatch):
+    cfg, s, rev = native_site(lab, tmp_path, monkeypatch, "slurm")
+    s["whole_node"] = True
+    site = Site(s)
+    a = staged(lab)
+    executable(tmp_path / "sbatch", f"touch {tmp_path}/allocated; exit 1")
+    with pytest.raises(ValueError, match="whole node"):
+        site.submit(a)
+    assert not (tmp_path / "allocated").exists()
+    assert not (site.folder(a["attempt"]) / "claimed").exists()
+    host = {"gpu": "mi355x", "parts": {"prompts": {"gpus": 0}}}
+    s.update(host_measurement=True, host_partition="cpu", whole_node=False)
+    with pytest.raises(ValueError, match="host"):
+        site.check_placement(host, "prompts")
+    s.update(host_gpu_visible=True, host_cpus="2-5", host_numa=1)
+    site.check_placement(host, "prompts")
+
+
+def test_staged_bundle_does_not_bypass_site_profile_policy(lab, tmp_path, monkeypatch):
+    cfg, s, _ = native_site(lab, tmp_path, monkeypatch, "slurm")
+    site = Site(s)
+    intent = staged(lab)
+    s["profiles"] = ["other"]
+    executable(tmp_path / "sbatch", f"touch {tmp_path}/allocated; exit 1")
+    with pytest.raises(ValueError, match="profile"):
+        site.submit(intent)
+    assert not (tmp_path / "allocated").exists()
+    assert not site.folder(intent["attempt"]).exists()
+
+
+@pytest.mark.parametrize(
+    "backend,job,devices,reason",
+    [
+        ("slurm", "441", "", "missing allocated devices"),
+        ("slurm", "441", "/dev/kfd,", "invalid allocated device"),
+    ],
+)
+def test_incomplete_allocation_stops_before_collection(
+    lab, tmp_path, monkeypatch, backend, job, devices, reason
+):
+    cfg, s, rev, *_ = lab
+    image = "fixture@sha256:" + "a" * 64
+    s.update(backend=backend, worker="/worker", images=[image], runtime="docker")
+    bundle = Path(s["root"]) / "builds" / rev / "tiny" / "bundle.json"
+    bundle.write_text(json.dumps(dict(read(bundle), image=image)))
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    executable(tmp_path / "sbatch", "echo 441")
+    executable(tmp_path / "sacct", "exit 0")
+    executable(tmp_path / "squeue", "exit 0")
+    intent = staged(lab)
+    aid = intent["attempt"]
+    Site(lab[1]).submit(intent)
+    if job:
+        monkeypatch.setenv("SLURM_JOB_ID", job)
+    monkeypatch.setenv("PERFCTL_DEVICES", devices)
+    monkeypatch.setattr(worker, "collect", lambda *args: pytest.fail("collector ran"))
+    site = Site(s)
+    result = site.work(aid)
+    assert result["state"] == "FAILED" and not result["retryable"]
+    assert reason in result["reason"] and not (site.folder(aid) / "started").exists()
+    assert Site(lab[1]).observe(intent)["state"] == "FAILED"
+
+
+def test_direct_devices_come_only_from_site_and_verification_needs_none(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("PERFCTL_DEVICES", "/dev/dri/renderD129")
+    meta = dict(image="fixture@sha256:" + "a" * 64, backend="direct")
+    with pytest.raises(ValueError, match="missing allocated devices"):
+        command(tmp_path, tmp_path / "scratch", meta, ["-m", "simopus"])
+    meta["devices"] = ["/dev/kfd", "/dev/dri/renderD128"]
+    cmd, _ = command(tmp_path, tmp_path / "scratch", meta, ["-m", "simopus"])
+    assert cmd.count("--device") == 2 and "/dev/dri/renderD128" in cmd
+    assert "/dev/dri/renderD129" not in cmd
+    verify = dict(image=meta["image"], runtime="docker", backend="slurm")
+    cmd, _ = command(tmp_path, tmp_path / "scratch", verify, ["bridge.py"])
+    assert "--device" not in cmd
+
+
+def test_docker_host_placement(tmp_path, monkeypatch):
+    monkeypatch.setenv("PERFCTL_DEVICES", "/dev/kfd,/dev/dri/renderD128")
+    meta = dict(
+        image="fixture@sha256:" + "a" * 64,
+        checkpoint=None,
+        runtime="docker",
+        backend="slurm",
+        placement={"cpus": "2-5", "numa": 1},
+    )
+    cmd, env = command(tmp_path, tmp_path / "scratch", meta, ["-m", "simopus"])
+    assert env is None and cmd[0] == "docker"
+    assert "--network=none" in cmd
+    assert cmd.count("--device") == 2 and "/dev/dri/renderD128" in cmd
+    assert "--cpuset-cpus=2-5" in cmd and "--cpuset-mems=1" in cmd
+    assert not any(arg.startswith("--privileged") for arg in cmd)
+
+
+def test_direct_cancellation_before_measurement(lab, tmp_path, monkeypatch):
+    cfg, s, _ = native_site(lab, tmp_path, monkeypatch, "direct")
+    config = tmp_path / "site.json"
+    go = tmp_path / "release"
+    executable(
+        Path(s["worker"]),
+        f"while [ ! -f {go} ]; do sleep .05; done\n"
+        f'exec {sys.executable} -m perfctl work {config} "$1"',
+    )
+    intent = staged(lab)
+    aid = intent["attempt"]
+    try:
+        Site(s).submit(intent)
+        Site(s).cancel(intent)
+    finally:
+        go.touch()
+    folder = Site(s).folder(aid)
+    wait_for(folder / "failed.json")
+    assert not (folder / "started").exists()
+    assert not Site(s).observe(intent)["retryable"]
+
+
+def test_failed_device_helper_reaches_worker_without_partial_output(
+    lab, tmp_path, monkeypatch
+):
+    cfg, s, revision = native_site(lab, tmp_path, monkeypatch, "slurm")
+    bundle = Path(s["root"]) / "builds" / revision / "tiny" / "bundle.json"
+    image = "fixture@sha256:" + "a" * 64
+    bundle.write_text(json.dumps(dict(read(bundle), image=image)))
+    s["images"] = [image]
+    (tmp_path / "site.json").write_text(json.dumps(s))
+    executable(tmp_path / "sbatch", "echo 716")
+    executable(tmp_path / "sacct", "exit 0")
+    executable(tmp_path / "squeue", "exit 0")
+    executable(tmp_path / "allocated-devices", "echo /dev/partial; exit 12")
+    executable(tmp_path / "podman", f"touch {tmp_path}/launched; exit 1")
+    intent = staged(lab)
+    aid = intent["attempt"]
+    Site(lab[1]).submit(intent)
+    result = subprocess.run(
+        [s["worker"], aid],
+        env=dict(os.environ, SLURM_JOB_ID="716", PERFCTL_DEVICES="/dev/stale"),
+        capture_output=True,
+    )
+    assert result.returncode and not (tmp_path / "launched").exists()
+    folder = Site(s).folder(aid)
+    assert not (folder / "started").exists()
+    receipt = read(folder / "failed.json")
+    assert not receipt["retryable"] and "device" in receipt["reason"].lower()
+    assert Site(lab[1]).observe(intent)["state"] == "FAILED"
+
+
+@pytest.mark.parametrize("set_optional", [True, False])
+def test_direct_worker_preserves_only_runtime_environment(
+    lab, tmp_path, monkeypatch, set_optional
+):
+    cfg, s, revision = native_site(lab, tmp_path, monkeypatch, "direct")
+    image = "fixture@sha256:" + "a" * 64
+    s.update(
+        runtime="docker", devices=["/dev/kfd", "/dev/dri/renderD128"], images=[image]
+    )
+    (tmp_path / "site.json").write_text(json.dumps(s))
+    bundle = Path(s["root"]) / "builds" / revision / "tiny" / "bundle.json"
+    bundle.write_text(json.dumps(dict(read(bundle), image=image)))
+    paths = {}
+    for key in ("HOME", "XDG_RUNTIME_DIR", "TMPDIR"):
+        folder = tmp_path / key
+        folder.mkdir()
+        paths[key] = str(folder)
+    paths.update(
+        USER="fixture",
+        LOGNAME="fixture",
+        DOCKER_HOST="unix:///run/fixture/docker.sock",
+        CONTAINER_HOST="unix:///run/fixture/podman.sock",
+    )
+    for key, value in paths.items():
+        if set_optional:
+            monkeypatch.setenv(key, value)
+        else:
+            monkeypatch.delenv(key, raising=False)
+    hidden = [
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "SSH_AUTH_SOCK",
+        "SSH_AGENT_PID",
+        "GIT_ASKPASS",
+        "UNLISTED_VARIABLE",
+    ]
+    for key in hidden:
+        monkeypatch.setenv(key, "test-sentinel")
+    # Observe only the permitted values and the presence of forbidden names.
+    observed = tmp_path / "observed"
+    script = tmp_path / "runtime.py"
+    script.write_text(f"""
+import json,os,sys
+from pathlib import Path
+keys={list(paths)!r}
+values={{k:os.environ[k] for k in keys if k in os.environ}}
+leaked=[k for k in {hidden!r} if k in os.environ]
+values_sent=[k for k in (keys+{hidden!r}) if k != "HOME" and any(x.startswith(k+"=") for x in sys.argv)]
+Path({str(observed)!r}).write_text(json.dumps([values,leaked,values_sent]))
+sys.exit(125)
+""")
+    executable(tmp_path / "docker", f'exec {sys.executable} -I {script} "$@"')
+    intent = staged(lab)
+    aid = intent["attempt"]
+    Site(lab[1]).submit(intent)
+    wait_for(Site(s).folder(aid) / "failed.json")
+    assert read(observed) == [paths if set_optional else {}, [], []]

@@ -1,0 +1,101 @@
+"""A missing diagnostic must not change a worker's failure or retry policy."""
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+from conftest import executable, staged
+from perfctl import worker
+from perfctl.common import read
+from perfctl.site import Site
+
+
+@pytest.fixture
+def allocation(lab, tmp_path, monkeypatch):
+    cfg, settings, rev, *_ = lab
+    image = "fixture@sha256:" + "a" * 64
+    meta = Path(settings["root"]) / "builds" / rev / "tiny" / "bundle.json"
+    meta.write_text(json.dumps(dict(read(meta), image=image)))
+    settings.update(backend="slurm", worker="/worker", images=[image])
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("PERFCTL_DEVICES", "/dev/kfd,/dev/dri/renderD128")
+    executable(tmp_path / "sbatch", "echo 41")
+    executable(tmp_path / "squeue", "exit 0")
+    executable(tmp_path / "sacct", "exit 0")
+    intent = staged(lab)
+    aid = intent["attempt"]
+    Site(settings).submit(intent)
+    executable(tmp_path / "sacct", f'echo "41|perfctl-{aid}|FAILED"')
+    return intent, Site(settings), aid
+
+
+@pytest.mark.parametrize("code", [125, 126, 127, 7])
+@pytest.mark.parametrize(
+    "case", ["normal", "missing", "empty", "symlink", "conflict", "io-error", "vanish"]
+)
+def test_failure_survives_diagnostic_faults(
+    allocation, tmp_path, monkeypatch, code, case
+):
+    intent, site, aid = allocation
+    folder = site.folder(aid)
+    log = folder / "stderr"
+    if case == "conflict":
+        log.write_bytes(b"earlier diagnostic")
+    # The real collector wrapper opens stderr before running this substitute.
+    script = {
+        "missing": "rm stderr",
+        "empty": ":",
+        "symlink": "ln -sf perfdb.sqlite stderr",
+    }.get(case, "echo diagnostic >&2")
+    executable(tmp_path / "podman", f"{script}\nexit {code}")
+    original = worker.publish
+    attempted = []
+
+    def publish(path, value):
+        if path == log:
+            attempted.append(path)
+            if case == "io-error":
+                raise OSError("diagnostic store unavailable")
+            if case == "vanish":
+                (Path(site.config["scratch"]) / aid / "stderr").unlink()
+        return original(path, value)
+
+    monkeypatch.setattr(worker, "publish", publish)
+    receipt = site.work(aid)
+    assert receipt == read(folder / "failed.json")
+    assert receipt["state"] == "FAILED" and receipt["attempt"] == aid
+    assert receipt["retryable"] is (code == 7)
+    assert receipt["reason"]
+    if case in ("io-error", "vanish"):
+        assert attempted == [log]
+    if case == "conflict":
+        assert log.read_bytes() == b"earlier diagnostic"
+    elif case == "normal" or (case == "vanish" and log.exists()):
+        assert log.read_bytes() == b"diagnostic\n"
+    else:
+        assert not log.exists() and not log.is_symlink()
+
+    monkeypatch.setattr(worker, "collect", lambda *a: pytest.fail("second launch"))
+    assert site.work(aid) == receipt
+    assert site.observe(intent)["reason"] == receipt["reason"]
+
+
+@pytest.mark.parametrize("code", [125, 7])
+def test_failure_receipt_write_error_propagates(
+    allocation, tmp_path, monkeypatch, code
+):
+    _, site, aid = allocation
+    marker = site.folder(aid) / "failed.json"
+    executable(tmp_path / "podman", f"echo diagnostic >&2\nexit {code}")
+    original = worker.publish
+
+    def publish(path, value):
+        if path == marker:
+            raise OSError("failure receipt unavailable")
+        return original(path, value)
+
+    monkeypatch.setattr(worker, "publish", publish)
+    with pytest.raises(OSError, match="failure receipt unavailable"):
+        site.work(aid)
+    assert not marker.exists()
