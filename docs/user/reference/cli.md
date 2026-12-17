@@ -195,6 +195,11 @@ the GPU or the framework release differs from the one it was written for. Replay
 checks the build declared for the current execution or the installed distribution,
 including when the original plan was generated with an explicit build.
 
+A new PerfDB describes the MI325X for standalone operator jobs such as a BF16
+GEMM sweep. Use an SGLang build for that GPU. The Collector records the GPU as
+`mi325x`. For an existing database, see [GPU metadata](../../developer/architecture/perfdb.md#metadata).
+Model jobs still require a matching entry in the [support registry](#collector---list).
+
 The work is first routed to Collections, as
 [collection planning](api.md#collection-planning) describes; work
 that the `collections` of a model entry exclude does not have to be supplied
