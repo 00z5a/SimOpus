@@ -36,6 +36,7 @@ from .common import (
 from .delivery import BundleTransferError, header, install, send, ssh
 from .models import identities, verify_models
 from .worker import (
+    RUNTIMES,
     approved_image,
     check_rocm_devices,
     container_options,
@@ -70,6 +71,10 @@ BACKENDS = ("direct", "slurm")
 
 
 def check_site_options(config):
+    if "verification_runtime" in config:
+        require(
+            config["verification_runtime"] in RUNTIMES, "invalid verification_runtime"
+        )
     if "backend" in config:
         require(config["backend"] in BACKENDS, "unknown scheduler")
     if "idle_check" in config:

@@ -306,3 +306,13 @@ def test_site_containers_cannot_gain_privileges(tmp_path, runtime, args):
     )
     flags = cmd[: cmd.index(IMAGE)]
     assert "--cap-drop=ALL" in flags and "--security-opt=no-new-privileges" in flags
+
+
+@pytest.mark.parametrize("value", ["other", "", None, 1])
+def test_invalid_recovery_runtime_is_rejected_when_loading_the_site(station, value):
+    start, site, *_ = station
+    settings = dict(site, verification_runtime=value)
+    with pytest.raises(ValueError, match="verification_runtime"):
+        start(sites={"test": settings})
+    with pytest.raises(ValueError, match="verification_runtime"):
+        Site(settings)

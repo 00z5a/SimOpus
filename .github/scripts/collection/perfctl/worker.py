@@ -33,6 +33,7 @@ from .models import fingerprint, inputs, verify_models
 
 LOG_LIMIT = 1 << 20
 VERIFY_TIMEOUT = 120
+RUNTIMES = ("podman", "docker")
 CONTAINER_ROOT = Path("/perfctl/bundle")
 CONTAINER_WORK = Path("/perfctl/work")
 HOST_BOUND = ".perfctl-host-bound"
@@ -280,7 +281,7 @@ def wall_time(site):
 def container_options(settings, *, measuring):
     """Validate the site's runtime policy on both sides of queue admission."""
     runtime = settings.get("runtime", "podman")
-    require(runtime in ("podman", "docker"), "invalid container runtime")
+    require(runtime in RUNTIMES, "invalid container runtime")
     inherit = settings.get("inherit_slurm_cgroup", False)
     require(
         type(inherit) is bool
