@@ -13,7 +13,8 @@ import tempfile
 from contextlib import contextmanager
 
 from perfctl.common import encode, require
-from perfctl.delivery import header
+from perfctl.containers import bounded_run
+from perfctl.delivery import MAX_ARCHIVE, MAX_DATABASE, MAX_HEADER, header
 
 TIMEOUT = 1800
 
@@ -47,7 +48,6 @@ def exchange(isolation, entry, message, files):
     with (
         tempfile.TemporaryFile() as stdin,
         tempfile.TemporaryFile() as reply,
-        tempfile.TemporaryFile() as errors,
     ):
         stdin.write(encode(message))
         for path in files:
@@ -55,19 +55,24 @@ def exchange(isolation, entry, message, files):
                 while block := source.read(1 << 20):
                     stdin.write(block)
         stdin.seek(0)
+        tail = ""
         try:
-            subprocess.run(
+            code, diagnostic = bounded_run(
                 cmd,
                 stdin=stdin,
-                stdout=reply,
-                stderr=errors,
+                reply=reply,
+                limit=MAX_HEADER
+                + (MAX_ARCHIVE if entry == "builder" else MAX_DATABASE),
+                tail_size=800,
                 env=env,
                 timeout=isolation.get("timeout", TIMEOUT),
-                check=True,
             )
+            if code:
+                tail = diagnostic.decode(errors="replace").strip()
+                raise subprocess.CalledProcessError(code, cmd)
+        except ValueError as error:
+            raise Unavailable(str(error)) from error
         except (OSError, subprocess.SubprocessError) as error:
-            errors.seek(0)
-            tail = errors.read()[-800:].decode(errors="replace").strip()
             raise Unavailable(
                 f"isolated {entry} unavailable ({type(error).__name__})"
                 + (": " + tail.splitlines()[-1] if tail else "")

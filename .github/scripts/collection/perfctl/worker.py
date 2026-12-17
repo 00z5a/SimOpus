@@ -1,5 +1,6 @@
 """One isolated allocation. The scheduler never needs the controller to finish."""
 
+import io
 import json
 import os
 import re
@@ -27,9 +28,12 @@ from .common import (
     require,
     sync,
 )
-from .containers import identity, managed, resource_limits
+from .containers import bounded_run, identity, managed, resource_limits
+from .delivery import MAX_DATABASE, MAX_INPUT
 from .models import fingerprint, inputs, verify_models
 
+LOG_LIMIT = 1 << 20
+VERIFY_TIMEOUT = 120
 CONTAINER_ROOT = Path("/perfctl/bundle")
 CONTAINER_WORK = Path("/perfctl/work")
 HOST_BOUND = ".perfctl-host-bound"
@@ -517,16 +521,35 @@ def save_stderr(work, dest):
         if os.path.lexists(target):
             return
         with open_regular(work / "stderr") as source:
-            if os.fstat(source.fileno()).st_size:
-                publish(target, source)
+            size = os.fstat(source.fileno()).st_size
+            if size:
+                source.seek(max(0, size - LOG_LIMIT))
+                publish(target, io.BytesIO(source.read(LOG_LIMIT)))
     except (OSError, ValueError):
         # Missing or conflicting diagnostics must never change the retry policy.
         pass
 
 
-def receipt_json(path):
+def receipt_bytes(path):
     with open_regular(path) as stream:
-        return json.load(stream)
+        data = stream.read(MAX_INPUT + 1)
+        if len(data) > MAX_INPUT:
+            raise InvalidReceipt(f"receipt exceeds size limit: {path.name}")
+        return data
+
+
+def receipt_json(path):
+    return json.loads(receipt_bytes(path))
+
+
+def copy_database(source, target, remaining):
+    with target.open("xb") as out:
+        while block := source.read(min(1 << 20, remaining + 1)):
+            remaining -= len(block)
+            if remaining < 0:
+                raise InvalidReceipt("database exceeds size limit")
+            out.write(block)
+    return remaining
 
 
 def private_snapshot(work, folder):
@@ -538,8 +561,8 @@ def private_snapshot(work, folder):
             stream = open_regular(source)
         except FileNotFoundError:
             continue
-        with stream, (folder / filename).open("xb") as out:
-            shutil.copyfileobj(stream, out)
+        with stream:
+            remaining = copy_database(stream, folder / filename, MAX_DATABASE)
         if filename == "snapshot.sqlite":
             return snapshot
         # Include committed WAL pages from a collector that exited without a checkpoint.
@@ -548,8 +571,10 @@ def private_snapshot(work, folder):
                 sidecar = open_regular(work / (filename + suffix))
             except FileNotFoundError:
                 continue
-            with sidecar, (folder / (filename + suffix)).open("xb") as out:
-                shutil.copyfileobj(sidecar, out)
+            with sidecar:
+                remaining = copy_database(
+                    sidecar, folder / (filename + suffix), remaining
+                )
         with (
             database(folder / filename, sealed=False) as db,
             closing(sqlite3.connect(snapshot)) as copy,
@@ -803,11 +828,9 @@ def _execute(
             if not has_receipt(work / "stdout"):
                 return fail("missing CLI result")
             try:
-                with open_regular(work / "stdout") as stream:
-                    last = None
-                    for last in stream:
-                        pass
-                result = json.loads(last or b"")
+                result = json.loads(
+                    receipt_bytes(work / "stdout").rstrip(b"\n").rpartition(b"\n")[2]
+                )
                 require(successful_report(result), "invalid CLI result")
             except ValueError:
                 return fail("invalid CLI result")
@@ -904,17 +927,22 @@ def _execute(
             args.append(str(job))
         cmd, env = command(root, folder, meta, args)
         with managed(cmd, env):
-            proc = subprocess.run(
-                cmd,
-                cwd=folder,
-                env=env,
-                capture_output=True,
-                check=False,
-                timeout=wall_time(site),
-            )
-        if proc.returncode:
-            (dest / "coverage.log").write_bytes(proc.stdout + proc.stderr)
-            if proc.returncode == 3:
+            try:
+                code, log = bounded_run(
+                    cmd,
+                    cwd=folder,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    tail_size=LOG_LIMIT,
+                    timeout=min(wall_time(site) or VERIFY_TIMEOUT, VERIFY_TIMEOUT),
+                )
+            except subprocess.TimeoutExpired:
+                code, log = None, b""
+        if code is None:
+            return fail("coverage verifier timed out", retryable=False)
+        if code:
+            (dest / "coverage.log").write_bytes(log)
+            if code == 3:
                 return fail("coverage check failed, see site coverage.log")
             raise RuntimeError("verifier unavailable, resume staged validation")
     marker = dict(
