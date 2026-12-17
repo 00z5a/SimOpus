@@ -187,6 +187,8 @@ def station(lab, tmp_path):
 
 
 def executable(path, body):
+    if path.name in ("docker", "podman"):
+        body = 'case " $* " in *" rm --force "*) exit 0;; esac\n' + body
     path.write_text("#!/bin/sh\nset -eu\n" + body + "\n")
     path.chmod(0o700)
 

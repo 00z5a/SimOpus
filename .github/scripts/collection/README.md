@@ -45,6 +45,16 @@ directory. Link `allocated-devices` there to `current/allocated-devices.py`
 for ROCm Slurm allocations. The launcher adds the site's trusted `bin`
 directory to the front of the worker's search path for runtime policy.
 
+For an offline Docker example, set each isolation command to
+`["simopus-collection-daemon", "site", "sandbox", "sandbox.json", "builder"]`,
+using `merger` as the final argument for the other command. Set an isolation
+`timeout` in seconds greater than 60. In `sandbox.json`, set `image` to a
+digest-pinned image containing Git and GNU timeout, and `environment` to a
+read-only Python environment with `bin/python`, `bin/uv`, the build dependencies
+and `builder.json`. For jobs without model mounts, use
+`{"root":"/tmp/work","inputs":{"models":[]}}` in that file. The sandbox
+uses a fresh tmpfs for each invocation and stops before the daemon deadline.
+
 A forced SSH command should accept only the configured gateway name and run
 `simopus-collection-daemon site serve site.json`. Set `backend` to `direct`
 or `slurm`, with absolute `root`, `scratch` and `worker` paths. Set `gpu`,
@@ -72,6 +82,7 @@ or `collect-wait` label and restrict which jobs may use them.
 | `SIMOPUS_COLLECTION_SOCKET` | Client socket path, overridden by `--socket` |
 | `SIMOPUS_COLLECTION_DEVICES` | Comma-separated device paths supplied by the allocation helper |
 | `SIMOPUS_COLLECTION_MODEL_HASH_WORKERS` | Number of parallel hash workers for model files, default 1 |
+| `SIMOPUS_COLLECTION_TIMEOUT` | Deadline in seconds passed by the daemon to its isolated commands |
 | `SIMOPUS_COLLECTION_SOURCE` | Full clone for the collection integration tests |
 | `SIMOPUS_PERFDB_DIR`, `SIMOPUS_SCRATCH_DIR`, `SIMOPUS_CACHE_DIR` | Bundle and attempt paths set by the worker |
 

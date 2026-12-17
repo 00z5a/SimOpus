@@ -25,6 +25,7 @@ from .common import (
     require,
     sync,
 )
+from .containers import identity, managed
 from .models import fingerprint, inputs, verify_models
 
 CONTAINER_ROOT = Path("/perfctl/bundle")
@@ -350,6 +351,7 @@ def command(root, work, meta, args):
         python = ["-I", "-S", "-B", "-c", CHECK_CGROUP, slurm_cgroup(), *python]
     cmd += [
         "run",
+        *identity("collect" if measuring else "verify"),
         "--rm",
         "--pull=never",
         "--network=none",
@@ -424,18 +426,20 @@ def command(root, work, meta, args):
 
 def collect(cmd, env, work, dest, direct):
     with (work / "stdout").open("wb") as out, (work / "stderr").open("wb") as err:
-        with subprocess.Popen(
-            cmd, cwd=work, env=env, stdout=out, stderr=err, start_new_session=direct
-        ) as proc:
+        with (
+            subprocess.Popen(
+                cmd, cwd=work, env=env, stdout=out, stderr=err, start_new_session=direct
+            ) as proc,
+            managed(cmd, env),
+        ):
             if not direct:
                 return proc.wait()
             while proc.poll() is None:
                 if (dest / "cancel.json").exists():
-                    # Signal only the process group we still own, never a
-                    # recycled PID from a receipt or a caller-supplied PID.
+                    # Stop the client first so it cannot race the final forced removal.
                     os.killpg(proc.pid, signal.SIGTERM)
                     try:
-                        return proc.wait(timeout=20)
+                        return proc.wait(timeout=1) or 1
                     except subprocess.TimeoutExpired:
                         os.killpg(proc.pid, signal.SIGKILL)
                         return proc.wait()
@@ -805,9 +809,10 @@ def _execute(
         if spec["kind"] == "config":
             args.append(str(job))
         cmd, env = command(root, folder, meta, args)
-        proc = subprocess.run(
-            cmd, cwd=folder, env=env, capture_output=True, check=False
-        )
+        with managed(cmd, env):
+            proc = subprocess.run(
+                cmd, cwd=folder, env=env, capture_output=True, check=False
+            )
         if proc.returncode:
             (dest / "coverage.log").write_bytes(proc.stdout + proc.stderr)
             if proc.returncode == 3:

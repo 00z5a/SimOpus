@@ -205,6 +205,7 @@ def open(path, mode):
         f"""#!{sys.executable}
 import os, sys
 from pathlib import Path
+if "rm" in sys.argv: sys.exit(0)
 Path("podman-ran").touch()
 args = sys.argv[sys.argv.index({IMAGE!r}) + 1:]
 assert args[:4] == ["-I", "-S", "-B", "-c"]

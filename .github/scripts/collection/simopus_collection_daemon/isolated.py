@@ -29,6 +29,7 @@ def command(isolation, entry):
     # No token, agent socket or user configuration crosses into a local command.
     return list(argv), dict(
         PATH=os.environ["PATH"],
+        SIMOPUS_COLLECTION_TIMEOUT=str(isolation.get("timeout", TIMEOUT)),
         HOME="/nonexistent",
         GIT_CONFIG_GLOBAL=os.devnull,
         GIT_CONFIG_NOSYSTEM="1",

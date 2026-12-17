@@ -5,7 +5,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import delivery
+from . import containers, delivery
 from .common import read
 from .site import Site, serve
 
@@ -15,6 +15,9 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     for cmd in ("builder", "merger"):
         sub.add_parser(cmd).add_argument("settings", type=Path)
+    sandbox = sub.add_parser("sandbox")
+    sandbox.add_argument("settings", type=Path)
+    sandbox.add_argument("role", choices=("builder", "merger"))
     recipe = sub.add_parser("recipe")
     recipe.add_argument("settings", type=Path)
     recipe.add_argument("profile")
@@ -31,6 +34,8 @@ def main():
     args = vars(parser.parse_args())
     cmd = args.pop("command")
     cfg = read(args.pop("settings"))
+    if cmd == "sandbox":
+        return containers.sandbox(cfg, args["role"])
     if cmd == "recipe":
         return {"recipe": delivery.recipe_id(cfg, args["profile"])}
     if cmd == "builder":
