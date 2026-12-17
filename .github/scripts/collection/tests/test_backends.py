@@ -482,3 +482,35 @@ test -f {tmp_path}/available
         1,
         1,
     )
+
+
+def test_batch_mapper_uses_the_site_interpreter_before_the_worker(tmp_path):
+    release = Path(__file__).resolve().parents[1]
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "current").symlink_to(release)
+    executable(
+        tmp_path / "bin/python3",
+        f"""
+case "$*" in
+  *allocated-devices*) echo mapper >> {tmp_path}/calls; echo /dev/kfd ;;
+  *) echo "worker ${{SIMOPUS_COLLECTION_DEVICES:-}}" >> {tmp_path}/calls ;;
+esac
+""",
+    )
+    mapper = tmp_path / "allocated-devices"
+    # The real interpreter directive, with a body that cannot touch host devices.
+    mapper.write_text(
+        (release / "allocated-devices.py").read_text().splitlines()[0]
+        + "\nraise SystemExit(1)\n"
+    )
+    mapper.chmod(0o700)
+    subprocess.run(
+        [release / "collection-worker.sh", "a" * 32],
+        cwd=tmp_path,
+        env={"PATH": "/usr/bin:/bin", "SLURM_JOB_ID": "23"},
+        check=True,
+    )
+    assert (tmp_path / "calls").read_text().splitlines() == [
+        "mapper",
+        "worker /dev/kfd",
+    ]

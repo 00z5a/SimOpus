@@ -1,4 +1,4 @@
-#!/usr/bin/python3 -I
+#!/usr/bin/env -S python3 -IB
 """Map physical scheduler and cgroup-visible runtime ordinals to KFD devices."""
 
 import argparse
