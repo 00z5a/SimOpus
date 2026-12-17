@@ -33,7 +33,7 @@ def test_source_resolves_only_an_unambiguous_reachable_revision(lab):
 def test_bundle_install_is_atomic_over_ssh(lab, tmp_path, monkeypatch):
     import sys
 
-    from conftest import executable
+    from conftest import executable, staged
     from perfctl.build import describe_bundle
     from perfctl.delivery import pack_bundle
     from perfctl.site import Client
@@ -43,11 +43,8 @@ def test_bundle_install_is_atomic_over_ssh(lab, tmp_path, monkeypatch):
     archive = tmp_path / "bundle.tar"
     pack_bundle(folder, archive)
     descriptor = describe_bundle(folder)
-    intent = dict(
-        profile="tiny",
-        revision=rev,
-        bundle=descriptor["bundle"],
-        models={},
+    intent = staged(
+        lab,
         recipe=None,
         package={"digest": digest(archive), "size": archive.stat().st_size},
     )
@@ -59,12 +56,13 @@ def test_bundle_install_is_atomic_over_ssh(lab, tmp_path, monkeypatch):
     c = Client({"ssh": "second"})
     broken = tmp_path / "truncated"
     broken.write_bytes(archive.read_bytes()[:-1])
-    with pytest.raises(subprocess.CalledProcessError):
-        c.call("install", intent, broken)
+    assert c.call("submit-bundle", intent, broken)["state"] == "UNKNOWN"
     assert c.call("installed", intent)["bundle"] is None
-    assert c.call("install", intent, archive)["bundle"] == descriptor["bundle"]
-    assert c.call("install", intent, archive)["bundle"] == descriptor["bundle"]
+    for _ in range(2):
+        assert c.call("submit-bundle", intent, archive) == dict(
+            state="QUEUED", job=intent["attempt"]
+        )
     assert c.call("describe", intent) == descriptor
-    with pytest.raises(subprocess.CalledProcessError):
-        c.call("install", dict(intent, bundle="0" * 64), archive)
+    changed = dict(intent, bundle="0" * 64, attempt="d" * 32)
+    assert c.call("submit-bundle", changed, archive)["state"] == "UNKNOWN"
     assert c.call("installed", intent)["bundle"] == descriptor["bundle"]

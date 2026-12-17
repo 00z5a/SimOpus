@@ -156,8 +156,11 @@ def test_site_refuses_direct_input_until_it_opts_in(
             "dispatch.lock",
             "rejected.json",
         ]
-    # Staging the package ahead of any attempt is closed in the same way.
-    with archive.open("rb") as stream, pytest.raises(ValueError, match="not enabled"):
+    # The gateway cannot stage anything independently of a submission.
+    with (
+        archive.open("rb") as stream,
+        pytest.raises(ValueError, match="invalid site operation"),
+    ):
         gate.request("install", intent, stream)
     assert not gate.bundle(intent).exists()
     # Opting in admits new attempts. It cannot revive a refused one.
@@ -254,8 +257,9 @@ def test_stored_bundle_answers_only_to_its_own_digest(lab, tmp_path):
     site["direct_inputs"] = True
     intent, archive, _ = forwarded(tmp_path, revision)
     client = Client(site)
-    assert client.call("install", intent, archive) == {"bundle": intent["bundle"]}
-    assert client.call("install", intent, archive) == {"bundle": intent["bundle"]}
+    first = dict(intent, attempt="a" * 32)
+    assert client.call("submit-bundle", first, archive)["state"] == "QUEUED"
+    assert client.call("submit-bundle", first, archive)["job"] == first["attempt"]
     manifest = Site(site).bundle(intent) / "bundle.json"
     manifest.write_bytes(manifest.read_bytes() + b"\n")
     assert client.call("installed", intent)["bundle"] != intent["bundle"]
