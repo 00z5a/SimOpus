@@ -1,6 +1,5 @@
 """Queue flags are constructed only from typed, reviewed site settings."""
 
-
 import pytest
 from perfctl import batch
 
@@ -29,9 +28,7 @@ def test_native_resource_arguments(monkeypatch, mem, minutes):
     assert options.count("--no-requeue") == 1
     assert f"--mem={mem}" in options
     assert f"--time={minutes // 60:02d}:{minutes % 60:02d}:00" in options
-    assert (
-        "--gpus=accelerator:2"
-    ) in options
+    assert ("--gpus=accelerator:2") in options
     assert not any(f in options for f in ("--gres=gpu:2", "--gpus=2"))
     settings.update(host_cpus="1-3", host_partition="host")
     host = batch.batch_options(settings, dict(INTENT, spec={"gpus": 0}))

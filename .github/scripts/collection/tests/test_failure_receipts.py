@@ -19,7 +19,7 @@ def allocation(lab, tmp_path, monkeypatch):
     meta.write_text(json.dumps(dict(read(meta), image=image)))
     settings.update(backend="slurm", worker="/worker", images=[image])
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
-    monkeypatch.setenv("PERFCTL_DEVICES", "/dev/kfd,/dev/dri/renderD128")
+    monkeypatch.setenv("SIMOPUS_COLLECTION_DEVICES", "/dev/kfd,/dev/dri/renderD128")
     executable(tmp_path / "sbatch", "echo 41")
     executable(tmp_path / "squeue", "exit 0")
     executable(tmp_path / "sacct", "exit 0")

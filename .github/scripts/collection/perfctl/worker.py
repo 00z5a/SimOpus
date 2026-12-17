@@ -383,7 +383,7 @@ def command(root, work, meta, args):
         if backend == "direct":
             devices = meta.get("devices")
         else:
-            allocated = os.getenv("PERFCTL_DEVICES")
+            allocated = os.getenv("SIMOPUS_COLLECTION_DEVICES")
             devices = allocated.split(",") if allocated else []
         if backend in ("direct", "slurm"):
             require(isinstance(devices, list) and devices, "missing allocated devices")

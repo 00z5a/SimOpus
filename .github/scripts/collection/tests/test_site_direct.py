@@ -375,9 +375,7 @@ def test_direct_intent_declares_its_image_and_package(queue, tmp_path, edit, rea
     gate = Site(site)
     # Nothing is transferred for an intent the site would refuse anyway.
     assert gate.installed(intent) == {"bundle": None, "can_install": False}
-    assert submit(Client(site), intent, archive) == refused(
-        intent, reason
-    )
+    assert submit(Client(site), intent, archive) == refused(intent, reason)
     assert not gate.bundle(intent).exists() and not (tmp_path / "sent").exists()
     assert not (gate.folder(intent["attempt"]) / "claimed").exists()
 
@@ -394,9 +392,7 @@ def test_package_contents_decide_not_the_declared_image(
     intent["image"] = OTHER
     gate = Site(site)
     assert gate.installed(intent) == {"bundle": None}
-    assert submit(Client(site), intent, archive) == refused(
-        intent, reason
-    )
+    assert submit(Client(site), intent, archive) == refused(intent, reason)
     assert not (gate.folder(intent["attempt"]) / "claimed").exists()
     assert not (tmp_path / "sent").exists()
 
@@ -406,8 +402,6 @@ def test_changed_replica_stops_direct_input_before_claim(queue, tmp_path):
     Path(site["model_mounts"][MOUNT], "weights").write_bytes(b"changed")
     gate = Site(site)
     reason = "changed model or draft contents"
-    assert submit(Client(site), intent, archive) == refused(
-        intent, reason
-    )
+    assert submit(Client(site), intent, archive) == refused(intent, reason)
     assert not gate.bundle(intent).exists() and not (tmp_path / "sent").exists()
     assert not (gate.folder(intent["attempt"]) / "claimed").exists()

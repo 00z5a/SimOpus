@@ -26,14 +26,14 @@ jobs:
     steps:
       - name: Cancel the request or one attempt
         env:
-          REQUEST: ${{ inputs.request }}
-          TASK: ${{ inputs.task }}
-          ATTEMPT: ${{ inputs.attempt }}
+          SIMOPUS_COLLECTION_REQUEST: ${{ inputs.request }}
+          SIMOPUS_COLLECTION_TASK: ${{ inputs.task }}
+          SIMOPUS_COLLECTION_ATTEMPT: ${{ inputs.attempt }}
         run: |
           set -euo pipefail
-          args=("$REQUEST")
-          if [ -n "$TASK" ] || [ -n "$ATTEMPT" ]; then
-            args+=(--task "$TASK" --attempt "$ATTEMPT")
+          args=("$SIMOPUS_COLLECTION_REQUEST")
+          if [ -n "$SIMOPUS_COLLECTION_TASK" ] || [ -n "$SIMOPUS_COLLECTION_ATTEMPT" ]; then
+            args+=(--task "$SIMOPUS_COLLECTION_TASK" --attempt "$SIMOPUS_COLLECTION_ATTEMPT")
           fi
           simopus-collection-daemon cancel "${args[@]}"
-          simopus-collection-daemon status "$REQUEST"
+          simopus-collection-daemon status "$SIMOPUS_COLLECTION_REQUEST"

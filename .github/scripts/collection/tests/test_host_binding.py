@@ -38,7 +38,7 @@ def allocation(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "read_text", read_text)
     monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {2, 3, 5, 6})
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
-    monkeypatch.setenv("PERFCTL_DEVICES", "/dev/kfd,/dev/dri/renderD130")
+    monkeypatch.setenv("SIMOPUS_COLLECTION_DEVICES", "/dev/kfd,/dev/dri/renderD130")
     group = os.stat("/sys/fs/cgroup")
     monkeypatch.setattr(
         worker, "slurm_cgroup", lambda: f"{group.st_dev}:{group.st_ino}"
@@ -285,7 +285,7 @@ def test_host_device_check_repeats_at_launch(
     )
     site.config.update(change)
     monkeypatch.setenv(
-        "PERFCTL_DEVICES", "/dev/kfd,/dev/dri/renderD130,/dev/dri/renderD131"
+        "SIMOPUS_COLLECTION_DEVICES", "/dev/kfd,/dev/dri/renderD130,/dev/dri/renderD131"
     )
     receipt = site.work(aid)
     assert receipt["state"] == "FAILED" and not receipt["retryable"]
@@ -418,7 +418,7 @@ def test_staged_host_part_needs_only_the_verifiers_cgroup(
     )
     publish(folder / "collected.json", json.loads(report))
     assert site.observe(intent)["state"] == "STAGED"
-    monkeypatch.delenv("PERFCTL_DEVICES")
+    monkeypatch.delenv("SIMOPUS_COLLECTION_DEVICES")
     monkeypatch.setenv("SLURM_JOB_ID", "73" if recover else "41")
     monkeypatch.setattr(
         worker, "slurm_cgroup", lambda: "9:" + os.environ["SLURM_JOB_ID"]

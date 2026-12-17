@@ -22,8 +22,8 @@ def install():
 
     if Path(__file__).parent != Path(os.environ["SIMOPUS_PERFDB_DIR"]):
         raise RuntimeError("CPU fixture requires a private test attempt")
-    timing = os.environ["TEST_SAMPLE_MS"]
-    framework = os.environ["TEST_FRAMEWORK"]
+    timing = os.environ["SIMOPUS_COLLECTION_TEST_SAMPLE_MS"]
+    framework = os.environ["SIMOPUS_COLLECTION_TEST_FRAMEWORK"]
     node = NodeResources(
         devices=(NodeDevice("AMD Instinct MI355X", 1 << 38, 1 << 38),),
         framework_version=framework,

@@ -30,14 +30,17 @@ def native_site(lab, tmp_path, monkeypatch, backend):
     )
     settings.write_text(json.dumps(s))
     monkeypatch.chdir(Path(__file__).resolve().parents[1])
-    executable(worker, f"""
-unset PERFCTL_DEVICES
+    executable(
+        worker,
+        f"""
+unset SIMOPUS_COLLECTION_DEVICES
 if test -x {tmp_path}/allocated-devices; then
-    PERFCTL_DEVICES=$({tmp_path}/allocated-devices) || PERFCTL_DEVICES=
-    export PERFCTL_DEVICES
+    SIMOPUS_COLLECTION_DEVICES=$({tmp_path}/allocated-devices) || SIMOPUS_COLLECTION_DEVICES=
+    export SIMOPUS_COLLECTION_DEVICES
 fi
 exec {sys.executable} -m perfctl work {settings} "$1"
-""")
+""",
+    )
     monkeypatch.setenv("PATH", str(tmp_path) + ":" + os.environ["PATH"])
     return cfg, s, rev
 
@@ -65,9 +68,7 @@ def test_detached_direct_site_survives_disconnect(lab, tmp_path, monkeypatch):
     folder = Site(s).folder(aid)
     try:
         assert gate.submit(one)["state"] == "RUNNING"
-        assert (
-            gate.submit(two)["state"] == "WAITING_FOR_SLOT"
-        )
+        assert gate.submit(two)["state"] == "WAITING_FOR_SLOT"
         assert not (Site(s).folder(other) / "claimed").exists()
     finally:
         go.touch()
@@ -78,9 +79,7 @@ def test_detached_direct_site_survives_disconnect(lab, tmp_path, monkeypatch):
     wait_for(Site(s).folder(other) / "complete.json")
 
 
-def test_batch_worker_can_finish_without_controller(
-    lab, tmp_path, monkeypatch
-):
+def test_batch_worker_can_finish_without_controller(lab, tmp_path, monkeypatch):
     cfg, s, rev = native_site(lab, tmp_path, monkeypatch, "slurm")
     executable(tmp_path / "sacct", "exit 0")
     executable(tmp_path / "squeue", "exit 0")
@@ -100,8 +99,12 @@ echo 441""",
     assert "--account=lab" in args
     assert "--exclusive" not in args
     assert "--gpus=1" in args
-    subprocess.run(args.splitlines()[-2:], env={**os.environ, "SLURM_JOB_ID": "441"}, check=True)
+    subprocess.run(
+        args.splitlines()[-2:], env={**os.environ, "SLURM_JOB_ID": "441"}, check=True
+    )
     assert read(folder / "complete.json")["state"] == "SEALED"
+
+
 def test_policy_checks_resources_before_any_claim(lab, tmp_path, monkeypatch):
     cfg, s, rev = native_site(lab, tmp_path, monkeypatch, "slurm")
     s["whole_node"] = True
@@ -156,7 +159,7 @@ def test_incomplete_allocation_stops_before_collection(
     Site(lab[1]).submit(intent)
     if job:
         monkeypatch.setenv("SLURM_JOB_ID", job)
-    monkeypatch.setenv("PERFCTL_DEVICES", devices)
+    monkeypatch.setenv("SIMOPUS_COLLECTION_DEVICES", devices)
     monkeypatch.setattr(worker, "collect", lambda *args: pytest.fail("collector ran"))
     site = Site(s)
     result = site.work(aid)
@@ -168,7 +171,7 @@ def test_incomplete_allocation_stops_before_collection(
 def test_direct_devices_come_only_from_site_and_verification_needs_none(
     tmp_path, monkeypatch
 ):
-    monkeypatch.setenv("PERFCTL_DEVICES", "/dev/dri/renderD129")
+    monkeypatch.setenv("SIMOPUS_COLLECTION_DEVICES", "/dev/dri/renderD129")
     meta = dict(image="fixture@sha256:" + "a" * 64, backend="direct")
     with pytest.raises(ValueError, match="missing allocated devices"):
         command(tmp_path, tmp_path / "scratch", meta, ["-m", "simopus"])
@@ -182,7 +185,7 @@ def test_direct_devices_come_only_from_site_and_verification_needs_none(
 
 
 def test_docker_host_placement(tmp_path, monkeypatch):
-    monkeypatch.setenv("PERFCTL_DEVICES", "/dev/kfd,/dev/dri/renderD128")
+    monkeypatch.setenv("SIMOPUS_COLLECTION_DEVICES", "/dev/kfd,/dev/dri/renderD128")
     meta = dict(
         image="fixture@sha256:" + "a" * 64,
         checkpoint=None,
@@ -239,7 +242,9 @@ def test_failed_device_helper_reaches_worker_without_partial_output(
     Site(lab[1]).submit(intent)
     result = subprocess.run(
         [s["worker"], aid],
-        env=dict(os.environ, SLURM_JOB_ID="716", PERFCTL_DEVICES="/dev/stale"),
+        env=dict(
+            os.environ, SLURM_JOB_ID="716", SIMOPUS_COLLECTION_DEVICES="/dev/stale"
+        ),
         capture_output=True,
     )
     assert result.returncode and not (tmp_path / "launched").exists()

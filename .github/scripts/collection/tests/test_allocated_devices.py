@@ -506,7 +506,7 @@ exit 125""",
     intent = staged(lab)
     aid = intent["attempt"]
     Site(lab[1]).submit(intent)
-    env = dict(os.environ, SLURM_JOB_ID="72", PERFCTL_DEVICES="/dev/stale")
+    env = dict(os.environ, SLURM_JOB_ID="72", SIMOPUS_COLLECTION_DEVICES="/dev/stale")
     if mask is not None:
         env["SLURM_JOB_GPUS"] = mask
     result = subprocess.run(
@@ -576,10 +576,10 @@ def test_strict_render_devices_keep_helper_order(tmp_path, monkeypatch, runtime)
         rocm_device_count=4,
     )
     devices = ["/dev/kfd"] + [f"/dev/dri/renderD{i}" for i in (141, 128, 136, 130)]
-    monkeypatch.setenv("PERFCTL_DEVICES", ",".join(devices))
+    monkeypatch.setenv("SIMOPUS_COLLECTION_DEVICES", ",".join(devices))
     cmd, _ = worker.command(tmp_path, tmp_path / "work", meta, ["-m", "simopus"])
     assert [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "--device"] == devices
-    monkeypatch.delenv("PERFCTL_DEVICES")
+    monkeypatch.delenv("SIMOPUS_COLLECTION_DEVICES")
     verify, _ = worker.command(tmp_path, tmp_path / "work", meta, ["bridge.py"])
     assert "--device" not in verify
 

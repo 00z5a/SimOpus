@@ -255,7 +255,9 @@ def test_input_whose_file_name_cannot_name_a_task_is_refused_at_admission(
         defaults=dict(gpu="mi355x", framework="0.5.22"),
     )
     job = dict(
-        kind="config", name=filename, text=Path(__file__).with_name("gemm.yaml").read_text()
+        kind="config",
+        name=filename,
+        text=Path(__file__).with_name("gemm.yaml").read_text(),
     )
     with pytest.raises(ValueError):
         daemon.handler.submit(dict(request="r1", input=job, simopus_revision="v1"))

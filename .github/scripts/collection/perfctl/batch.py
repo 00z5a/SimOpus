@@ -1,6 +1,5 @@
 """Slurm allocation, resource policy and scheduler receipts."""
 
-
 import re
 import subprocess
 
@@ -62,7 +61,6 @@ def accounting(intent, job):
         aid,
         job,
     )
-
 
 
 def controller_state(aid, job):

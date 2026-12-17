@@ -107,7 +107,10 @@ def load(path):
     isolation = cfg.get("isolation")
     if isolation is not None:
         require(isinstance(isolation, dict), "invalid isolation")
-        require(isolation.keys() <= {"builder", "merger", "timeout"}, "unknown isolation setting")
+        require(
+            isolation.keys() <= {"builder", "merger", "timeout"},
+            "unknown isolation setting",
+        )
         for entry in ("builder", "merger"):
             command = isolation.get(entry)
             require(

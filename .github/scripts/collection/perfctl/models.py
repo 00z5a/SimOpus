@@ -83,10 +83,10 @@ def content_digest(file, observed, cache):
 
 
 def hash_workers():
-    value = os.getenv("PERFCTL_MODEL_HASH_WORKERS", "1")
+    value = os.getenv("SIMOPUS_COLLECTION_MODEL_HASH_WORKERS", "1")
     require(
         re.fullmatch("[1-9]|[12][0-9]|3[0-2]", value),
-        "invalid PERFCTL_MODEL_HASH_WORKERS",
+        "invalid SIMOPUS_COLLECTION_MODEL_HASH_WORKERS",
     )
     if value == "1" or not hasattr(os, "sched_getaffinity"):
         return 1

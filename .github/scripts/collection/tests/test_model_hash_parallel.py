@@ -10,7 +10,7 @@ from perfctl import models
 from perfctl.common import digest, encode
 from test_models import same_metadata
 
-WORKERS = "PERFCTL_MODEL_HASH_WORKERS"
+WORKERS = "SIMOPUS_COLLECTION_MODEL_HASH_WORKERS"
 
 
 @pytest.fixture

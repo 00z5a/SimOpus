@@ -34,8 +34,10 @@ def cpu_samples(monkeypatch, *timings):
             Path(__file__).with_name("cpu_fixture.py"), work / "sitecustomize.py"
         )
         env["PYTHONPATH"] += os.pathsep + str(work)
-        env["TEST_SAMPLE_MS"] = str(next(values))
-        env["TEST_FRAMEWORK"] = read(bundle / "bundle.json")["framework"]
+        env["SIMOPUS_COLLECTION_TEST_SAMPLE_MS"] = str(next(values))
+        env["SIMOPUS_COLLECTION_TEST_FRAMEWORK"] = read(bundle / "bundle.json")[
+            "framework"
+        ]
         return original(cmd, env, work, dest, direct)
 
     monkeypatch.setattr(worker, "collect", fixture)

@@ -182,7 +182,10 @@ def test_collect_workflow_takes_the_same_inputs_from_callers_and_the_form():
         assert set(mapping(value, 8)) == {"description", "type"}
         assert "\n        type: string" in value
     for key in INPUTS:
-        assert f"IN_{key.upper()}: ${{{{ inputs.{key} }}}}" in JOBS["submit"]["steps"]
+        assert (
+            f"SIMOPUS_COLLECTION_IN_{key.upper()}: ${{{{ inputs.{key} }}}}"
+            in JOBS["submit"]["steps"]
+        )
 
 
 def test_collect_workflow_keeps_values_out_of_scripts_and_pins_actions():
@@ -233,9 +236,11 @@ def test_collect_workflow_runs_short_and_waiting_jobs_on_separate_runners():
     for name in SEGMENTS:
         # Five days is the most a job may run. The client must give up first.
         assert 4 * 1440 < limits[name] <= 5 * 1440
-        patience = int(declared(name, steps(name)[0])["WAIT_SECONDS"])
+        patience = int(
+            declared(name, steps(name)[0])["SIMOPUS_COLLECTION_WAIT_SECONDS"]
+        )
         assert 600 <= limits[name] * 60 - patience <= 3600
-        assert '--timeout "$WAIT_SECONDS"' in SCRIPTS[name][0]
+        assert '--timeout "$SIMOPUS_COLLECTION_WAIT_SECONDS"' in SCRIPTS[name][0]
     # A step limit would stop a wait after six hours.
     assert TEXT.count("timeout-minutes:") == len(JOBS)
 
@@ -249,10 +254,12 @@ def test_cancel_runs_only_on_the_short_runner_and_requires_explicit_dispatch():
     assert set(jobs) == {"cancel"}
     job = mapping(jobs["cancel"], 4)
     assert job["runs-on"] == "[collect-short]"
-    commands = script(mapping(job["steps"].replace("      - name:", "        name:"), 8))
+    commands = script(
+        mapping(job["steps"].replace("      - name:", "        name:"), 8)
+    )
     assert "${{" not in commands
     assert 'simopus-collection-daemon cancel "${args[@]}"' in commands
-    assert 'simopus-collection-daemon status "$REQUEST"' in commands
+    assert 'simopus-collection-daemon status "$SIMOPUS_COLLECTION_REQUEST"' in commands
 
 
 def test_collect_workflow_only_submits_waits_and_saves():
@@ -267,7 +274,9 @@ def test_collect_workflow_only_submits_waits_and_saves():
     assert submit["if"] == "inputs.request == ''"
     assert find["if"] == "inputs.request != ''"
     for key, flag in OPTIONS.items():
-        assert f'\nadd {flag} "$IN_{key.upper()}"\n' in script(submit)
+        assert f'\nadd {flag} "$SIMOPUS_COLLECTION_IN_{key.upper()}"\n' in script(
+            submit
+        )
     assert script(submit).count("\nadd --") == len(OPTIONS)
 
 
@@ -286,8 +295,9 @@ def test_collect_workflow_names_a_request_that_survives_a_rerun():
         assert not re.search("attempt|run_number", "\n".join(JOBS[name].values()), re.I)
     for name in (*SEGMENTS, "save"):
         assert "submit" in JOBS[name]["needs"]
-        assert "REQUEST: ${{ needs.submit.outputs.request }}" in "\n".join(
-            JOBS[name].values()
+        assert (
+            "SIMOPUS_COLLECTION_REQUEST: ${{ needs.submit.outputs.request }}"
+            in "\n".join(JOBS[name].values())
         )
 
 
@@ -326,19 +336,19 @@ def test_collect_workflow_chains_three_waits_and_saves_a_ready_request():
     assert fetch["id"] == "fetch" and upload["id"] == "upload"
     assert 'mktemp -d "$RUNNER_TEMP/' in script(fetch)
     # Each attempt saves under its own name: a name is taken once per run.
-    assert f"\n      ARTIFACT: {ARTIFACT}" in save["env"]
+    assert f"\n      SIMOPUS_COLLECTION_ARTIFACT: {ARTIFACT}" in save["env"]
     assert upload["with"] == (
-        "\n          name: ${{ env.ARTIFACT }}"
+        "\n          name: ${{ env.SIMOPUS_COLLECTION_ARTIFACT }}"
         "\n          path: ${{ steps.fetch.outputs.dir }}"
         "\n          if-no-files-found: error"
     )
     assert confirm["env"] == (
-        "\n          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}"
-        "\n          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}"
+        "\n          SIMOPUS_COLLECTION_ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}"
+        "\n          SIMOPUS_COLLECTION_ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}"
     )
     assert script(confirm) == (
-        'simopus-collection-daemon confirm "$REQUEST" --artifact "$ARTIFACT"'
-        ' --artifact-id "$ARTIFACT_ID" --artifact-url "$ARTIFACT_URL"'
+        'simopus-collection-daemon confirm "$SIMOPUS_COLLECTION_REQUEST" --artifact "$SIMOPUS_COLLECTION_ARTIFACT"'
+        ' --artifact-id "$SIMOPUS_COLLECTION_ARTIFACT_ID" --artifact-url "$SIMOPUS_COLLECTION_ARTIFACT_URL"'
     )
     assert '>> "$GITHUB_STEP_SUMMARY"' in script(summary)
 
@@ -347,33 +357,90 @@ def test_collect_workflow_chains_three_waits_and_saves_a_ready_request():
 @pytest.mark.parametrize(
     "given,request_id",
     [
-        (dict(IN_PROFILE="flash"), "r123"),
-        (dict(IN_PROFILE="flash", GITHUB_RUN_ATTEMPT="7"), "r123"),
-        (dict(IN_PROFILE="flash", IN_NAME="gemm"), "r123-gemm"),
-        (dict(IN_CONFIG="jobs/gemm.yaml"), "r123"),
-        (dict(IN_PLAN="..plans/a..b.json"), "r123"),
-        (dict(IN_REQUEST="r99-flash", IN_SIMOPUS_REVISION=""), "r99-flash"),
-        (dict(IN_REQUEST="x" * 80, IN_NAME="unused", IN_CONFIG="/unused"), "x" * 80),
+        (dict(SIMOPUS_COLLECTION_IN_PROFILE="flash"), "r123"),
+        (dict(SIMOPUS_COLLECTION_IN_PROFILE="flash", GITHUB_RUN_ATTEMPT="7"), "r123"),
+        (
+            dict(
+                SIMOPUS_COLLECTION_IN_PROFILE="flash", SIMOPUS_COLLECTION_IN_NAME="gemm"
+            ),
+            "r123-gemm",
+        ),
+        (dict(SIMOPUS_COLLECTION_IN_CONFIG="jobs/gemm.yaml"), "r123"),
+        (dict(SIMOPUS_COLLECTION_IN_PLAN="..plans/a..b.json"), "r123"),
+        (
+            dict(
+                SIMOPUS_COLLECTION_IN_REQUEST="r99-flash",
+                SIMOPUS_COLLECTION_IN_SIMOPUS_REVISION="",
+            ),
+            "r99-flash",
+        ),
+        (
+            dict(
+                SIMOPUS_COLLECTION_IN_REQUEST="x" * 80,
+                SIMOPUS_COLLECTION_IN_NAME="unused",
+                SIMOPUS_COLLECTION_IN_CONFIG="/unused",
+            ),
+            "x" * 80,
+        ),
         (dict(), None),
-        (dict(IN_PROFILE="flash", IN_SIMOPUS_REVISION=""), None),
-        (dict(IN_PROFILE="flash", IN_CONFIG="jobs/gemm.yaml"), None),
-        (dict(IN_PLAN="a.json", IN_CONFIG="jobs/gemm.yaml"), None),
-        (dict(IN_CONFIG="/etc/passwd"), None),
-        (dict(IN_CONFIG="../gemm.yaml"), None),
-        (dict(IN_PLAN="plans/../../a.json"), None),
-        (dict(IN_PLAN="plans/.."), None),
-        (dict(IN_PROFILE="flash", IN_NAME="a/b"), None),
-        (dict(IN_PROFILE="flash", IN_NAME="a b"), None),
-        (dict(IN_PROFILE="flash", IN_NAME="é"), None),
-        (dict(IN_PROFILE="flash", IN_NAME="x" * 80), None),
-        (dict(IN_REQUEST="-r1"), None),
-        (dict(IN_REQUEST="r1\nstatus=READY"), None),
-        (dict(IN_REQUEST="r1\n"), None),
-        (dict(IN_REQUEST="x" * 81), None),
+        (
+            dict(
+                SIMOPUS_COLLECTION_IN_PROFILE="flash",
+                SIMOPUS_COLLECTION_IN_SIMOPUS_REVISION="",
+            ),
+            None,
+        ),
+        (
+            dict(
+                SIMOPUS_COLLECTION_IN_PROFILE="flash",
+                SIMOPUS_COLLECTION_IN_CONFIG="jobs/gemm.yaml",
+            ),
+            None,
+        ),
+        (
+            dict(
+                SIMOPUS_COLLECTION_IN_PLAN="a.json",
+                SIMOPUS_COLLECTION_IN_CONFIG="jobs/gemm.yaml",
+            ),
+            None,
+        ),
+        (dict(SIMOPUS_COLLECTION_IN_CONFIG="/etc/passwd"), None),
+        (dict(SIMOPUS_COLLECTION_IN_CONFIG="../gemm.yaml"), None),
+        (dict(SIMOPUS_COLLECTION_IN_PLAN="plans/../../a.json"), None),
+        (dict(SIMOPUS_COLLECTION_IN_PLAN="plans/.."), None),
+        (
+            dict(
+                SIMOPUS_COLLECTION_IN_PROFILE="flash", SIMOPUS_COLLECTION_IN_NAME="a/b"
+            ),
+            None,
+        ),
+        (
+            dict(
+                SIMOPUS_COLLECTION_IN_PROFILE="flash", SIMOPUS_COLLECTION_IN_NAME="a b"
+            ),
+            None,
+        ),
+        (
+            dict(SIMOPUS_COLLECTION_IN_PROFILE="flash", SIMOPUS_COLLECTION_IN_NAME="é"),
+            None,
+        ),
+        (
+            dict(
+                SIMOPUS_COLLECTION_IN_PROFILE="flash",
+                SIMOPUS_COLLECTION_IN_NAME="x" * 80,
+            ),
+            None,
+        ),
+        (dict(SIMOPUS_COLLECTION_IN_REQUEST="-r1"), None),
+        (dict(SIMOPUS_COLLECTION_IN_REQUEST="r1\nstatus=READY"), None),
+        (dict(SIMOPUS_COLLECTION_IN_REQUEST="r1\n"), None),
+        (dict(SIMOPUS_COLLECTION_IN_REQUEST="x" * 81), None),
     ],
 )
 def test_collect_workflow_request_names(run, given, request_id):
-    done = run("submit", 0, **dict(IN_SIMOPUS_REVISION="main") | given)
+    done = run(
+        "submit", 0, **dict(SIMOPUS_COLLECTION_IN_SIMOPUS_REVISION="main") | given
+    )
     assert done.calls == []
     if request_id:
         assert (done.returncode, done.output) == (0, f"request={request_id}\n")
@@ -385,7 +452,11 @@ def test_collect_workflow_request_names(run, given, request_id):
 @runs_shell
 def test_collect_workflow_submits_only_what_was_given(run):
     done = run(
-        "submit", 1, REQUEST="r123", IN_PROFILE="flash", IN_SIMOPUS_REVISION="main"
+        "submit",
+        1,
+        SIMOPUS_COLLECTION_REQUEST="r123",
+        SIMOPUS_COLLECTION_IN_PROFILE="flash",
+        SIMOPUS_COLLECTION_IN_SIMOPUS_REVISION="main",
     )
     assert done.returncode == 0 and done.calls == [
         ["submit", "--request", "r123", "--profile", "flash"]
@@ -393,16 +464,24 @@ def test_collect_workflow_submits_only_what_was_given(run):
     ]
     # Whatever an input holds, it stays one argument.
     hostile = "$(touch x) `touch x`; touch x\n* ' \" \\ --retries 9"
-    given = {f"IN_{key.upper()}": f"{key} {hostile}" for key in OPTIONS}
-    del given["IN_CONFIG"], given["IN_PLAN"]
-    done = run("submit", 1, REQUEST="r123", **given)
+    given = {
+        f"SIMOPUS_COLLECTION_IN_{key.upper()}": f"{key} {hostile}" for key in OPTIONS
+    }
+    del given["SIMOPUS_COLLECTION_IN_CONFIG"], given["SIMOPUS_COLLECTION_IN_PLAN"]
+    done = run("submit", 1, SIMOPUS_COLLECTION_REQUEST="r123", **given)
     expected = ["submit", "--request", "r123"]
     for key, flag in OPTIONS.items():
         if key not in ("config", "plan"):
             expected += [flag, f"{key} {hostile}"]
     assert done.returncode == 0 and done.calls == [expected]
     assert list((run.root / "work").iterdir()) == []
-    done = run("submit", 1, REQUEST="r123", IN_PROFILE="flash", EXIT="1")
+    done = run(
+        "submit",
+        1,
+        SIMOPUS_COLLECTION_REQUEST="r123",
+        SIMOPUS_COLLECTION_IN_PROFILE="flash",
+        EXIT="1",
+    )
     assert done.returncode == 1 and len(done.calls) == 1
 
 
@@ -426,8 +505,11 @@ def test_collect_workflow_reads_inputs_only_inside_the_checkout(run):
         ("config", "jobs/folder.yaml", False),
         ("config", ".", False),
     ]:
-        given = {"IN_SIMOPUS_REVISION": "main", f"IN_{key.upper()}": path}
-        done = run("submit", 1, REQUEST="r123", **given)
+        given = {
+            "SIMOPUS_COLLECTION_IN_SIMOPUS_REVISION": "main",
+            f"SIMOPUS_COLLECTION_IN_{key.upper()}": path,
+        }
+        done = run("submit", 1, SIMOPUS_COLLECTION_REQUEST="r123", **given)
         if ok:
             assert done.returncode == 0 and done.calls == [
                 ["submit", "--request", "r123", f"--{key}", path]
@@ -440,9 +522,9 @@ def test_collect_workflow_reads_inputs_only_inside_the_checkout(run):
 
 @runs_shell
 def test_collect_workflow_follows_only_a_request_the_daemon_knows(run):
-    done = run("submit", 2, REQUEST="r99")
+    done = run("submit", 2, SIMOPUS_COLLECTION_REQUEST="r99")
     assert done.returncode == 0 and done.calls == [["status", "r99"]]
-    done = run("submit", 2, REQUEST="r99", EXIT="1")
+    done = run("submit", 2, SIMOPUS_COLLECTION_REQUEST="r99", EXIT="1")
     assert done.returncode == 1 and "::error::" in done.stdout
 
 
@@ -468,9 +550,11 @@ def test_collect_workflow_wait_ends_as_the_client_reports(
     if result == "next":
         # Only the last segment has nobody to hand over to.
         result = 75 if name == SEGMENTS[-1] else 0
-    done = run(name, 0, REQUEST="r123", EXIT=str(code), ANSWER=answer)
+    done = run(
+        name, 0, SIMOPUS_COLLECTION_REQUEST="r123", EXIT=str(code), ANSWER=answer
+    )
     assert done.returncode == result
-    patience = declared(name, steps(name)[0])["WAIT_SECONDS"]
+    patience = declared(name, steps(name)[0])["SIMOPUS_COLLECTION_WAIT_SECONDS"]
     assert done.calls == [["wait", "r123", "--timeout", patience]]
     assert done.output == (f"status={answer}\n" if answer else "")
     assert ("::error::" in done.stdout) == (result == 75)
@@ -479,24 +563,26 @@ def test_collect_workflow_wait_ends_as_the_client_reports(
 @runs_shell
 def test_collect_workflow_saves_from_a_new_directory_and_summarizes(run):
     for _ in range(2):
-        done = run("save", 0, REQUEST="r123")
+        done = run("save", 0, SIMOPUS_COLLECTION_REQUEST="r123")
         assert done.returncode == 0 and done.output.count("\n") == 1
         result = Path(done.output.strip().removeprefix("dir="))
         assert done.calls == [["fetch", "r123", "--output", str(result)]]
         assert result.parent.parent == run.root / "temp"
     assert len(list((run.root / "temp").iterdir())) == 2
-    done = run("save", 0, REQUEST="r123", EXIT="1")
+    done = run("save", 0, SIMOPUS_COLLECTION_REQUEST="r123", EXIT="1")
     assert done.returncode == 1 and done.output == ""
     names = dict(
-        REQUEST="r123", ARTIFACT="perfdb-r123-123-2", ARTIFACT_URL="https://x/9"
+        SIMOPUS_COLLECTION_REQUEST="r123",
+        SIMOPUS_COLLECTION_ARTIFACT="perfdb-r123-123-2",
+        SIMOPUS_COLLECTION_ARTIFACT_URL="https://x/9",
     )
-    done = run("save", 1, ARTIFACT_ID="9", **names)
+    done = run("save", 1, SIMOPUS_COLLECTION_ARTIFACT_ID="9", **names)
     assert done.returncode == 0 and done.calls == [
         ["confirm", "r123", "--artifact", "perfdb-r123-123-2"]
         + ["--artifact-id", "9", "--artifact-url", "https://x/9"]
     ]
     (result / "part-2.sqlite").write_text("more data")
-    done = run("save", 2, RESULT=str(result), **names)
+    done = run("save", 2, SIMOPUS_COLLECTION_RESULT=str(result), **names)
     assert done.returncode == 0 and done.calls == []
     assert "`r123`" in done.summary
     assert "[`perfdb-r123-123-2`](https://x/9)" in done.summary

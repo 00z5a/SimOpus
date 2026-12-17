@@ -202,8 +202,6 @@ def gateway(cfg, site, tmp_path, monkeypatch, ssh):
         cfg["sites"]["test"] = {"ssh": "gateway", "nodes": site["nodes"]}
 
 
-
-
 def local(bundle, part, scratch, output):
     meta = inspect_bundle(bundle)
     require(not output.exists(), "choose a new destination")

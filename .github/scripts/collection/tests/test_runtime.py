@@ -49,7 +49,7 @@ def test_measurement_options_reach_worker_but_recovery_needs_no_groups(
         backend="slurm", worker="/worker", images=[IMAGE], runtime=runtime, **options
     )
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
-    monkeypatch.setenv("PERFCTL_DEVICES", "/dev/kfd,/dev/dri/renderD128")
+    monkeypatch.setenv("SIMOPUS_COLLECTION_DEVICES", "/dev/kfd,/dev/dri/renderD128")
     executable(tmp_path / "sbatch", "echo 41")
     executable(tmp_path / "sacct", "exit 0")
     executable(tmp_path / "squeue", "exit 0")
@@ -152,7 +152,7 @@ def test_nonroot_container_env_aiter_dir_and_python_overlay(lab, tmp_path, monke
         python_overlay=str(overlay),
     )
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
-    monkeypatch.setenv("PERFCTL_DEVICES", "/dev/kfd,/dev/dri/renderD128")
+    monkeypatch.setenv("SIMOPUS_COLLECTION_DEVICES", "/dev/kfd,/dev/dri/renderD128")
     monkeypatch.setenv("SLURM_JOB_ID", "424")
     monkeypatch.setenv("ROCR_VISIBLE_DEVICES", "4")
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "4")
@@ -213,8 +213,6 @@ def test_invalid_python_overlay_rejected_before_claim(lab, tmp_path, bad):
     assert not (site.folder(intent["attempt"]) / "claimed").exists()
 
 
-
-
 @pytest.mark.parametrize(
     "case", ["root", "double", "dot", "trailing", "parent-link", "link", "file", "gone"]
 )
@@ -265,7 +263,7 @@ def test_overlay_rechecked_after_queue_admission(
         python_overlay=str(overlay),
     )
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
-    monkeypatch.setenv("PERFCTL_DEVICES", "/dev/kfd,/dev/dri/renderD128")
+    monkeypatch.setenv("SIMOPUS_COLLECTION_DEVICES", "/dev/kfd,/dev/dri/renderD128")
     for tool, script in (
         ("sbatch", "echo 51"),
         ("sacct", "exit 0"),

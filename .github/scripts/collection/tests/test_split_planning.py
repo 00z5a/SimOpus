@@ -153,11 +153,13 @@ def cpu_launches(monkeypatch):
         shutil.copyfile(here / "cpu_fixture.py", work / "cpu_fixture.py")
         shutil.copyfile(here / "split_fixture.py", work / "sitecustomize.py")
         env["PYTHONPATH"] += os.pathsep + str(work)
-        env["TEST_SAMPLE_MS"] = "1"
-        env["TEST_FRAMEWORK"] = read(bundle / "bundle.json")["framework"]
+        env["SIMOPUS_COLLECTION_TEST_SAMPLE_MS"] = "1"
+        env["SIMOPUS_COLLECTION_TEST_FRAMEWORK"] = read(bundle / "bundle.json")[
+            "framework"
+        ]
         # Show exactly the devices the part asked for. The CLI refuses fewer.
         gpus = read(dest / "intent.json")["spec"]["gpus"]
-        env["TEST_DEVICES"] = str(max(1, gpus))
+        env["SIMOPUS_COLLECTION_TEST_DEVICES"] = str(max(1, gpus))
         return original(cmd, env, work, dest, direct)
 
     monkeypatch.setattr(worker, "collect", fixture)

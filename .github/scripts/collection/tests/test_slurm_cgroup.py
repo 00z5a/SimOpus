@@ -49,7 +49,7 @@ def test_invalid_policy_precedes_claim_and_launch(batch, tmp_path, policy):
 
 
 def test_inheritance_is_opt_in(tmp_path, monkeypatch):
-    monkeypatch.setenv("PERFCTL_DEVICES", ",".join(DEVICES))
+    monkeypatch.setenv("SIMOPUS_COLLECTION_DEVICES", ",".join(DEVICES))
     meta = dict(backend="slurm", image=IMAGE)
     for options in ({}, {"inherit_slurm_cgroup": False}):
         cmd, env = worker.command(tmp_path, tmp_path / "work", meta | options, ["-m"])
@@ -65,7 +65,7 @@ def test_allocation_guards_both_steps_and_new_cpu_job(batch, monkeypatch, cpu_jo
     monkeypatch.setattr(site, "scheduler", lambda *_: dict(state="QUEUED", job="41"))
     site.submit(intent)
     monkeypatch.setenv("SLURM_JOB_ID", "41")
-    monkeypatch.setenv("PERFCTL_DEVICES", ",".join(DEVICES))
+    monkeypatch.setenv("SIMOPUS_COLLECTION_DEVICES", ",".join(DEVICES))
     monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/host/bus")
     masks = ("ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES")
     for key in masks:
@@ -86,7 +86,7 @@ def test_allocation_guards_both_steps_and_new_cpu_job(batch, monkeypatch, cpu_jo
         site.work(intent["attempt"])
     assert site.observe(intent)["state"] == "STAGED"
     monkeypatch.delenv("SLURM_JOB_ID")
-    monkeypatch.delenv("PERFCTL_DEVICES")
+    monkeypatch.delenv("SIMOPUS_COLLECTION_DEVICES")
     if cpu_job:
         # Verification from another allocation must use that allocation's
         # cgroup, without claiming its number as a replacement measurement.

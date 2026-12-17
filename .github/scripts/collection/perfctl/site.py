@@ -57,9 +57,7 @@ class Site:
         self.config = config
         self.root = Path(config["root"]).resolve()
         self.backend = config["backend"]
-        require(
-            self.backend in ("manual", "slurm", "direct"), "unknown scheduler"
-        )
+        require(self.backend in ("manual", "slurm", "direct"), "unknown scheduler")
 
     def prime(self):
         """Pre-hash reviewed replicas before a short controller call or allocation."""

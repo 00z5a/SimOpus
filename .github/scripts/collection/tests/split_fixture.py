@@ -23,11 +23,13 @@ def install():
     from simopus.sdk.collector.tasks.torchrun import TorchrunTask
 
     node = workflow.observe_collection_node()
-    node = replace(node, devices=node.devices * int(os.environ["TEST_DEVICES"]))
+    node = replace(
+        node, devices=node.devices * int(os.environ["SIMOPUS_COLLECTION_TEST_DEVICES"])
+    )
     workflow.observe_collection_node = lambda: node
     # cpu_fixture bound its one device to the assessment.
     workflow.assess_collection = partial(workflow.assess_collection.func, node=node)
-    duration = int(os.environ["TEST_SAMPLE_MS"]) * 1_000_000
+    duration = int(os.environ["SIMOPUS_COLLECTION_TEST_SAMPLE_MS"]) * 1_000_000
 
     class Samples(RunningTask):
         def __init__(self, context):
