@@ -579,7 +579,6 @@ class Site:
                     "images": self.config.get("images", []),
                     "runtime": self.verification_runtime(),
                     "limits": self.config.get("limits", {}),
-                    "minutes": self.config.get("minutes", 15),
                     "shm_size": self.config.get("shm_size", "8g"),
                     "python_overlay": self.config.get("python_overlay"),
                     # The host may still need to verify the original replica.
@@ -587,6 +586,8 @@ class Site:
                     "root": str(self.root),
                     "model_mounts": self.config.get("model_mounts"),
                 }
+                if self.backend == "direct" and "minutes" in self.config:
+                    verification["minutes"] = self.config["minutes"]
                 # A CPU recovery job has its own allocation. Never reuse the
                 # measurement's cgroup, devices or engine settings here.
                 if (
@@ -594,7 +595,7 @@ class Site:
                     and self.config.get("inherit_slurm_cgroup")
                     and "SLURM_JOB_ID" in os.environ
                 ):
-                    verification.update(backend="slurm", inherit_slurm_cgroup=True)
+                    verification["inherit_slurm_cgroup"] = True
                 result = execute(
                     self.bundle(intent),
                     Path(self.config["scratch"]),

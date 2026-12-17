@@ -38,7 +38,6 @@ def workflow_reply(answer):
     Apply this before serialization so even a wait started before an upgrade
     receives safe status and failure records. This is display policy only.
     """
-    answer.pop("data", None)  # The ping reply names the daemon directory.
     for row in (answer, *answer.get("requests", [])):
         if "detail" in row:
             row["detail"] = None
@@ -101,7 +100,6 @@ class Daemon:
         self.store = SchedulerStore(self.paths.database)
         self.sites = Sites(cfg)
         self.wake = threading.Event()
-        self.stopping = threading.Event()
         self.handler = Handler(cfg, self.store, self.paths, self.sites, self.wake.set)
         self.planner = Planner(cfg, self.store, self.paths, self.sites)
         self.dispatcher = Dispatcher(cfg, self.store, self.sites)
@@ -186,8 +184,6 @@ class Daemon:
         handler = self.handler
         op = message.get("op")
         request = message.get("request")
-        if op == "ping":
-            return {"data": str(self.paths.data)}, None
         if op == "submit":
             return handler.submit(message["params"]), None
         if op == "status":
@@ -240,7 +236,7 @@ class Daemon:
             server = self.serve()
             log.info("serving %s on %s", self.paths.data, self.cfg["socket"])
             try:
-                while not self.stopping.is_set():
+                while True:
                     self.wake.clear()
                     self.round()
                     self.maintain()
@@ -251,7 +247,3 @@ class Daemon:
                 Path(self.cfg["socket"]).unlink(missing_ok=True)
                 # After a clean stop the database file alone holds everything.
                 self.guarded(self.store.checkpoint)
-
-    def stop(self, *_):
-        self.stopping.set()
-        self.wake.set()

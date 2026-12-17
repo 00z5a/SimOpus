@@ -177,6 +177,7 @@ def test_recovery_defaults_to_measurement_runtime(allocation, monkeypatch, overr
 
     def verify(*args, site, resume_only):
         assert resume_only
+        assert "minutes" not in site
         seen.append(site["runtime"])
         return {"state": "STAGED"}
 
