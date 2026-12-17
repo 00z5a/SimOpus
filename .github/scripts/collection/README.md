@@ -32,7 +32,8 @@ Origin metadata alone cannot authenticate a socket client.
 Configure `isolation.builder` and `isolation.merger` as argument arrays for
 offline sandboxes. Run `simopus-collection-daemon site builder SETTINGS` or
 `site merger SETTINGS` inside the sandbox with binary stdin and stdout.
-Supply a private writable `root` and approved `inputs.models` in its JSON
+Give each invocation a fresh writable `root`, discarded on exit. Keep build
+and merge storage separate. Supply approved `inputs.models` in its JSON
 settings. The builder needs Git, uv, Hatchling and the wheel's dependencies
 available offline. Give tested code no credentials, network, service state,
 home directory or container runtime socket.

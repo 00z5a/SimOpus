@@ -79,6 +79,14 @@ class Planner:
                         and meta["revision"] == spec["revision"],
                         "wrong prepared source",
                     )
+                    if "conditions" in resolved:
+                        require(
+                            all(
+                                meta[key] == resolved["conditions"].get(key)
+                                for key in ("gpu", "framework", "image")
+                            ),
+                            "wrong measurement conditions",
+                        )
                     archive = Path(tmp) / "package.tar"
                     receive(stream, package, archive)
                     publish(self.paths.bundle(meta["bundle"]), archive)

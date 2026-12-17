@@ -409,3 +409,42 @@ def test_move_asked_while_a_slot_is_refused_still_takes_the_waiting_task(
                     break
                 except BlockingIOError:
                     time.sleep(0.02)
+
+
+@pytest.mark.parametrize("key", ["gpu", "image", "framework"])
+def test_builder_cannot_change_request_conditions(station, monkeypatch, key):
+    import io
+    from contextlib import contextmanager
+
+    from simopus_collection_daemon import planner
+
+    start, site, *_ = station
+    daemon = start(sites={"test": dict(site, features=["direct"])})
+    params = dict(
+        request="r1",
+        simopus_revision="main",
+        gpu="mi355x",
+        framework="0.5.22",
+        image="fixture@sha256:" + "a" * 64,
+        input={"kind": "config", "name": "job.yaml", "text": "job"},
+    )
+    daemon.handler.submit(params)
+
+    @contextmanager
+    def answer(isolation, entry, spec, files):
+        meta = dict(
+            spec["options"],
+            revision=spec["revision"],
+            tree=spec["source_pack"]["tree"],
+            recipe=spec["recipe"],
+            bundle="c" * 64,
+        )
+        meta[key] = "other"
+        yield {"meta": meta, "package": {}}, io.BytesIO()
+
+    monkeypatch.setattr(planner, "exchange", answer)
+    daemon.round()
+    status = daemon.handler.status("r1")
+    assert status["status"] == "PLANNING" and not status["tasks"]
+    assert "wrong measurement conditions" in status["detail"]
+    assert not list(daemon.paths.bundles.glob("*.tar"))
