@@ -75,3 +75,31 @@ def test_builder_requires_a_captured_source(tmp_path):
 
     with pytest.raises(TypeError, match="captured"):
         prepare(tmp_path / "checkout", tmp_path / "out", config=tmp_path / "job")
+
+
+def test_revision_capture_does_not_inherit_service_credentials(
+    lab, tmp_path, monkeypatch
+):
+    src = Path(lab[0]["source"])
+    capture = tmp_path / "source.pack"
+    run = subprocess.run
+    operations = []
+
+    def checked(command, **options):
+        environment = options["env"]
+        assert environment["GIT_CONFIG_NOSYSTEM"] == "1"
+        assert environment["GIT_CONFIG_GLOBAL"] == os.devnull
+        assert environment["GIT_ALLOW_PROTOCOL"] == "file"
+        assert environment["GIT_TERMINAL_PROMPT"] == "0"
+        assert (
+            not {"GIT_CONFIG_COUNT", "GIT_ASKPASS", "SSH_AUTH_SOCK", "GH_TOKEN"}
+            & environment.keys()
+        )
+        operations.append(command[3])
+        return run(command, **options)
+
+    for key in ("GIT_CONFIG_COUNT", "GIT_ASKPASS", "SSH_AUTH_SOCK", "GH_TOKEN"):
+        monkeypatch.setenv(key, "not-for-git")
+    monkeypatch.setattr(subprocess, "run", checked)
+    assert resolve(src, "v1", capture=capture)["revision"] == lab[2]
+    assert {"ls-remote", "fetch", "pack-objects"} <= set(operations)
