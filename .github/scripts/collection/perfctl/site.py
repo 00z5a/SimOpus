@@ -20,7 +20,7 @@ from .batch import (
     submit_batch,
     validate_capacity,
 )
-from .build import IMAGE, describe_bundle, inspect_bundle
+from .build import describe_bundle, inspect_bundle
 from .common import (
     InvalidReceipt,
     has_receipt,
@@ -40,7 +40,6 @@ from .worker import (
     check_rocm_devices,
     container_options,
     execute,
-    gpu_idle,
 )
 
 # The detached worker needs the site's runtime sockets and user session.
@@ -73,6 +72,11 @@ BACKENDS = ("direct", "slurm")
 def check_site_options(config):
     if "backend" in config:
         require(config["backend"] in BACKENDS, "unknown scheduler")
+    if "idle_check" in config:
+        require(
+            config.get("backend") == "direct" and config.get("isolated") is False,
+            "idle_check requires a shared direct site",
+        )
     for key in ("slurm_gateway", "spur_adapter", "no_requeue"):
         require(key not in config, f"unsupported site setting: {key}")
 
@@ -172,7 +176,7 @@ class Site:
             validate_capacity(self.config, gpus)
             if self.backend == "direct":
                 if self.config.get("isolated") is False:
-                    self.check_shared_gpu(gpus, meta.get("image"))
+                    self.check_shared_gpu(gpus)
                 else:
                     require(
                         self.config.get("gpu_count")
@@ -204,15 +208,13 @@ class Site:
             "verification_runtime", self.config.get("runtime", "podman")
         )
 
-    def check_shared_gpu(self, gpus, image):
+    def check_shared_gpu(self, gpus):
         check = self.config.get("idle_check")
         devices = self.config.get("devices")
         require(
             self.config.get("gpu_count") == gpus == 1
             and self.config.get("runtime") == "docker"
             and self.verification_runtime() == "docker"
-            and isinstance(image, str)
-            and re.fullmatch(IMAGE, image)
             and isinstance(check, str)
             and Path(check).is_absolute()
             and Path(check).is_file()
@@ -343,10 +345,6 @@ class Site:
                             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
                         except BlockingIOError:
                             return {"state": "WAITING_FOR_SLOT"}
-                    if self.config["isolated"] is False and not gpu_idle(
-                        self.config["idle_check"], self.config["devices"]
-                    ):
-                        return {"state": "WAITING_FOR_SLOT"}
                     return self._dispatch(
                         folder, intent, (slot.fileno(), active.fileno())
                     )

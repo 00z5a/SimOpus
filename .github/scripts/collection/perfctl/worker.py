@@ -252,10 +252,6 @@ def validate(path, meta, job, spec, result):
 
 
 def gpu_idle(check, devices):
-    require(
-        isinstance(check, str) and Path(check).is_absolute(),
-        "use an absolute idle_check path",
-    )
     # Exit 1 means occupied. A failed check cannot authorize a launch.
     try:
         result = subprocess.run(
@@ -840,15 +836,10 @@ def _execute(
                 )
                 raise
             try:
-                if check := site.get("idle_check"):
-                    devices = (
-                        site["devices"]
-                        if direct
-                        else os.environ["SIMOPUS_COLLECTION_DEVICES"].split(",")
-                    )
+                if direct and site.get("isolated") is False:
                     # Keep the claim and the slot while the shared GPU is busy.
                     # No started fence or scratch exists until the scan succeeds.
-                    while not gpu_idle(check, devices):
+                    while not gpu_idle(site["idle_check"], site["devices"]):
                         if direct and (dest / "cancel.json").exists():
                             return fail("cancelled before measurement", retryable=False)
                         time.sleep(2)

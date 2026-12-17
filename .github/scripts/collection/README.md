@@ -105,8 +105,9 @@ or another code on failure. The supplied `allocated-devices.py` also serves
 as `idle_check` on ROCm hosts. With device arguments it samples the selected
 GPUs three times and rejects engine activity, KFD queues, per-process VRAM
 use or at least 1 GiB of unexplained VRAM. The check is observational and
-cannot reserve a shared GPU. Slurm workers can use the same setting after
-allocation.
+cannot reserve a shared GPU. The detached worker checks under the slot lock
+just before measurement. If the GPU is occupied or the scan times out, it
+waits on the same attempt until the GPU is idle or the request is cancelled.
 
 For Slurm, configure `account`, `partition`, optional `reservation`, `minutes`, `mem` and `cpus_per_task`. Enable
 `scontrol_status` when accounting omits completed jobs.

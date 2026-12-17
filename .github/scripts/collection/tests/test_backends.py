@@ -343,26 +343,29 @@ def shared_site(lab, tmp_path, monkeypatch):
     return Site(site), check, staged(lab)
 
 
-def test_shared_direct_waits_for_idle_under_slot_lock(lab, tmp_path, monkeypatch):
+def test_worker_alone_checks_idle_under_the_inherited_slot_lock(
+    lab, tmp_path, monkeypatch
+):
     site, check, intent = shared_site(lab, tmp_path, monkeypatch)
     folder = site.folder(intent["attempt"])
-    assert site.submit(intent) == {"state": "WAITING_FOR_SLOT"}
-    assert not (folder / "claimed").exists()
-    executable(check, "exit 2")
-    with pytest.raises(ValueError, match="idle check failed"):
-        site.submit(intent)
-    assert not (folder / "claimed").exists()
+    (tmp_path / "site.json").write_text(json.dumps(site.config))
+    (tmp_path / "docker").symlink_to(tmp_path / "podman")
     executable(
         check,
         f"""
 test "$*" = "/dev/kfd /dev/dri/renderD129" || exit 2
 if flock -n {site.root}/slot.lock true; then exit 2; fi
-echo idle
+echo idle >> {tmp_path}/scans
 """,
     )
-    executable(Path(site.config["worker"]), f"touch {folder}/ran")
     site.submit(intent)
-    wait_for(folder / "ran")
+    wait_for(folder / "complete.json")
+    assert (tmp_path / "scans").read_text().splitlines() == ["idle"]
+
+
+def test_slurm_rejects_direct_idle_policy(lab):
+    with pytest.raises(ValueError, match="idle_check"):
+        Site(dict(lab[1], backend="slurm", idle_check="/check"))
 
 
 @pytest.mark.parametrize(
@@ -393,8 +396,9 @@ def test_shared_direct_rejects_host_or_unpinned_work(
     lab, tmp_path, monkeypatch, gpus, image
 ):
     site, _, _ = shared_site(lab, tmp_path, monkeypatch)
-    with pytest.raises(ValueError, match="shared direct"):
-        site.check_shared_gpu(gpus, image)
+    meta = dict(image=image, gpu=site.config["gpu"], parts={"gemm": {"gpus": gpus}})
+    with pytest.raises(ValueError, match="shared direct|image not staged"):
+        site.check_placement(meta, "gemm")
 
 
 @pytest.mark.parametrize("backend", ["direct", "slurm"])
@@ -431,15 +435,14 @@ def test_native_worker_refuses_uncontained_execution(tmp_path, backend):
 
 
 def test_idle_scan_timeout_defers_the_same_intent(lab, tmp_path, monkeypatch):
-    site, check, intent = shared_site(lab, tmp_path, monkeypatch)
+    site, check, _ = shared_site(lab, tmp_path, monkeypatch)
 
     def timeout(cmd, **options):
         assert cmd[0] == str(check)
         raise subprocess.TimeoutExpired(cmd, 10)
 
     monkeypatch.setattr(subprocess, "run", timeout)
-    assert site.request("submit", intent) == {"state": "WAITING_FOR_SLOT"}
-    assert site.observe(intent) == {"state": "ABSENT"}
+    assert not worker.gpu_idle(str(check), site.config["devices"])
 
 
 def test_occupied_after_claim_waits_without_spending_a_retry(
@@ -453,7 +456,6 @@ def test_occupied_after_claim_waits_without_spending_a_retry(
     executable(
         check,
         f"""
-if mkdir {tmp_path}/first 2>/dev/null; then exit 0; fi
 touch {tmp_path}/busy
 test -f {tmp_path}/available
 """,
