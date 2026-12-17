@@ -320,7 +320,7 @@ def test_host_device_check_repeats_at_launch(
         "collector-exit-7",
     ],
 )
-def test_only_verified_binding_starts_collector_and_spends_retry(
+def test_only_verified_binding_starts_collector_and_marks_failure_retryable(
     host_attempt, tmp_path, monkeypatch, case
 ):
     intent, site, aid = host_attempt

@@ -69,7 +69,6 @@ def test_direct_slot_stays_locked_until_the_detached_worker_exits(
         assert not (Site(s).folder(other) / "claimed").exists()
     finally:
         go.touch()
-    del gate
     wait_for(folder / "complete.json")
     assert Site(s).observe(one)["state"] == "SEALED"
     # A worker may still hold the slot while returning its sealed receipt.

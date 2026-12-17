@@ -87,7 +87,7 @@ def test_unknown_claim_requires_explicit_evidence(lab):
     assert not (folder / "job.json").exists()
 
 
-def test_lost_scratch_requires_site_confirmation_without_budget(lab, monkeypatch):
+def test_lost_scratch_requires_site_confirmation(lab, monkeypatch):
     cfg, s, *_ = lab
     site = Site(s)
     intent = staged(lab)
