@@ -35,7 +35,13 @@ from .common import (
 )
 from .delivery import BundleTransferError, header, install, send, ssh
 from .models import identities, verify_models
-from .worker import approved_image, check_rocm_devices, container_options, execute
+from .worker import (
+    approved_image,
+    check_rocm_devices,
+    container_options,
+    execute,
+    gpu_idle,
+)
 
 # The detached worker needs the site's runtime sockets and user session.
 # Its collector receives a separate, explicit environment in worker.command.
@@ -217,22 +223,6 @@ class Site:
         )
         check_rocm_devices(devices, 1)
 
-    def idle(self):
-        # Run only the site's check, under the same lock the worker inherits.
-        # Exit 1 means occupied. A failed check cannot authorize a launch.
-        try:
-            result = subprocess.run(
-                [self.config["idle_check"], *self.config["devices"]],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=10,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise ValueError("GPU idle check failed") from exc
-        require(result.returncode in (0, 1), "GPU idle check failed")
-        return result.returncode == 0
-
     def folder(self, attempt):
         require(re.fullmatch("[a-f0-9]{32}", attempt), "invalid attempt")
         return self.root / "attempts" / attempt
@@ -342,7 +332,9 @@ class Site:
                             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
                         except BlockingIOError:
                             return {"state": "WAITING_FOR_SLOT"}
-                    if self.config["isolated"] is False and not self.idle():
+                    if self.config["isolated"] is False and not gpu_idle(
+                        self.config["idle_check"], self.config["devices"]
+                    ):
                         return {"state": "WAITING_FOR_SLOT"}
                     return self._dispatch(
                         folder, intent, (slot.fileno(), active.fileno())

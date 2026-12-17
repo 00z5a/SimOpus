@@ -604,3 +604,26 @@ def test_strict_render_devices_keep_helper_order(tmp_path, monkeypatch, runtime)
 def test_strict_mapping_requires_only_canonical_unique_devices(devices, count):
     with pytest.raises(ValueError, match="ROCm render devices"):
         worker.check_rocm_devices(devices.split(","), count)
+
+
+@pytest.mark.parametrize("case", ["idle", "busy", "vram", "queue", "other", "missing"])
+def test_idle_check_reads_only_the_selected_gpu(topology, helper, case):
+    root, _, _ = topology
+    sysfs = root / "sys"
+    driver = sysfs / "class/drm/renderD132/device"
+    driver.mkdir(parents=True)
+    (driver / "gpu_busy_percent").write_text("2" if case == "busy" else "0")
+    (driver / "mem_info_vram_used").write_text("1024")
+    proc = sysfs / "class/kfd/kfd/proc/45"
+    queue = proc / "queues/5"
+    queue.mkdir(parents=True)
+    (queue / "gpuid").write_text("11" if case == "queue" else "23")
+    (proc / "vram_11").write_text("1" if case == "vram" else "0")
+    if case == "other":
+        (proc / "vram_23").write_text("123")
+    if case == "missing":
+        (driver / "gpu_busy_percent").unlink()
+        with pytest.raises(OSError):
+            helper.idle(sysfs, [132])
+    else:
+        assert helper.idle(sysfs, [132]) is (case in ("idle", "other"))

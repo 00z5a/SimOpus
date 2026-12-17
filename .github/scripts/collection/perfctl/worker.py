@@ -212,6 +212,26 @@ def validate(path, meta, job, spec, result):
     return plan, fingerprint([list(row[1:]) for row in stacks])
 
 
+def gpu_idle(check, devices):
+    require(
+        isinstance(check, str) and Path(check).is_absolute(),
+        "use an absolute idle_check path",
+    )
+    # Exit 1 means occupied. A failed check cannot authorize a launch.
+    try:
+        result = subprocess.run(
+            [check, *devices],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError("GPU idle check failed") from exc
+    require(result.returncode in (0, 1), "GPU idle check failed")
+    return result.returncode == 0
+
+
 def wall_time(site):
     if site.get("backend") != "direct":
         return None
@@ -670,6 +690,13 @@ def _execute(
                 ):
                     measurement["placement"] = host_placement(site, meta["image"])
                 cmd, env = command(root, work, measurement, args)
+                if check := site.get("idle_check"):
+                    devices = (
+                        site["devices"]
+                        if direct
+                        else os.environ["SIMOPUS_COLLECTION_DEVICES"].split(",")
+                    )
+                    require(gpu_idle(check, devices), "GPU busy before measurement")
             except ValueError as error:
                 return fail(str(error), retryable=False)
             try:

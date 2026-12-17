@@ -64,7 +64,12 @@ true and specifies `direct_node` and `devices`. Recovery uses `runtime` unless `
 A shared direct site sets it
 to false and supplies a single GPU, Docker and an absolute `idle_check`
 executable. It receives the device paths and exits 0 for idle, 1 for busy,
-or another code on failure. For Slurm, configure `account`, `partition`,
+or another code on failure. The supplied `allocated-devices.py` also serves
+as `idle_check` on ROCm hosts. With device arguments it samples the selected
+GPUs three times and rejects engine activity, KFD queues, per-process VRAM
+use or at least 1 GiB of unexplained VRAM. The check is observational and
+cannot reserve a shared GPU. Slurm workers can use the same setting after
+allocation. For Slurm, configure `account`, `partition`,
 optional `reservation`, `minutes`, `mem` and `cpus_per_task`. Enable
 `scontrol_status` when accounting omits completed jobs. Set `limits.tmpfs` for the writable temporary directory on the read-only
 root. Direct sites and Docker sandboxes also accept `limits.cpus`,

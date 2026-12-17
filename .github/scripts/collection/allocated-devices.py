@@ -7,6 +7,7 @@ import os
 import re
 import stat
 import sys
+import time
 from pathlib import Path
 
 
@@ -175,6 +176,66 @@ def devices(fixture):
     return ",".join("/dev/" + item for item in selected)
 
 
+def idle(sysfs, minors):
+    """Require quiescent engines and no KFD queues or allocations on these GPUs."""
+    gpus = {minor: gpu for gpu, minor in topology(sysfs) if minor is not None}
+    selected = {gpus.get(minor) for minor in minors}
+    check(None not in selected and len(selected) == len(minors), "unknown GPU")
+    for minor in minors:
+        device = sysfs / f"class/drm/renderD{minor}/device"
+        busy = int((device / "gpu_busy_percent").read_text())
+        used = int((device / "mem_info_vram_used").read_text())
+        # Allow a small driver reservation. Large unexplained usage fails closed.
+        if busy != 0 or not 0 <= used < 1 << 30:
+            return False
+    for process in (sysfs / "class/kfd/kfd/proc").iterdir():
+        try:
+            for entry in process.iterdir():
+                if entry.name in {f"vram_{gpu}" for gpu in selected} and int(
+                    entry.read_text()
+                ):
+                    return False
+                if entry.name == "queues":
+                    for queue in entry.iterdir():
+                        if int((queue / "gpuid").read_text()) in selected:
+                            return False
+        except FileNotFoundError:
+            # A process that exited during the sample is no longer a user.
+            if process.exists():
+                raise
+    return True
+
+
+def check_idle(paths):
+    check(
+        paths.count("/dev/kfd") == 1
+        and len(paths) > 1
+        and Path("/dev/kfd").is_char_device(),
+        "missing compute device",
+    )
+    minors = []
+    for path in paths:
+        if path == "/dev/kfd":
+            continue
+        match = re.fullmatch(r"/dev/dri/renderD([1-9][0-9]*)", path)
+        check(match, "invalid render device")
+        info = plain(Path(path))
+        minor = int(match[1])
+        check(
+            stat.S_ISCHR(info.st_mode)
+            and os.major(info.st_rdev) == 226
+            and os.minor(info.st_rdev) == minor,
+            "wrong render device",
+        )
+        minors.append(minor)
+    for sample in range(3):
+        if sample:
+            time.sleep(0.35)
+        if not idle(Path("/sys"), minors):
+            return 1
+    return 0
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -182,7 +243,17 @@ if __name__ == "__main__":
         type=Path,
         help="offline tests only, with private sys and dev trees",
     )
+    parser.add_argument(
+        "paths",
+        nargs="*",
+        help="check these device paths for idle GPUs instead of mapping an allocation",
+    )
     args = parser.parse_args()
+    if args.paths:
+        try:
+            sys.exit(check_idle(args.paths))
+        except (OSError, ValueError, RuntimeError):
+            sys.exit(2)
     try:
         result = devices(args.fixture_root)
     except (OSError, ValueError, RuntimeError) as exc:
