@@ -106,3 +106,63 @@ def test_expired_backup_is_recovered_without_spending_a_retry(station, monkeypat
     daemon.round()
     assert daemon.handler.status("r1")["status"] == "READY"
     assert task(daemon)["attempts"] == task(daemon)["remaining"] == 1
+
+
+def test_delayed_snapshot_directory_removal_keeps_verification_in_the_allocation(
+    station, monkeypatch
+):
+    import errno
+    import os
+
+    from perfctl.site import Site
+    from test_daemon_faults import TINY, task
+
+    start, settings, *_ = station
+    daemon = start()
+    daemon.handler.submit(TINY | {"request": "r1"})
+    daemon.round()
+    gate = Site(settings)
+    aid = task(daemon)["attempt"]
+    folder = gate.folder(aid)
+    rmdir = os.rmdir
+    removals = []
+
+    def delayed(path, *args, **kwargs):
+        if Path(path).parent == folder:
+            removals.append(Path(path))
+            if len(removals) == 1:
+                assert (folder / "perfdb.sqlite").is_file()
+                raise OSError(errno.ENOTEMPTY, "directory not empty", os.fspath(path))
+        return rmdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "rmdir", delayed)
+    assert gate.work(aid)["state"] == "SEALED"
+    assert len(removals) == 2 and removals[0] == removals[1]
+    assert not removals[0].exists()
+    daemon.round()
+    assert daemon.handler.status("r1")["status"] == "READY"
+    assert task(daemon)["attempts"] == task(daemon)["remaining"] == 1
+
+
+def test_snapshot_cleanup_never_recursively_deletes_late_entries(tmp_path, monkeypatch):
+    import errno
+    import os
+    from types import SimpleNamespace
+
+    rmdir = os.rmdir
+    delays = []
+    monkeypatch.setattr(worker, "time", SimpleNamespace(sleep=delays.append))
+
+    def late_file(path, *args, **kwargs):
+        (Path(path) / "late").touch()
+        return rmdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "rmdir", late_file)
+    with (
+        pytest.raises(OSError) as caught,
+        worker.snapshot_directory(tmp_path) as folder,
+    ):
+        (folder / "snapshot.sqlite").touch()
+    assert caught.value.errno == errno.ENOTEMPTY
+    assert (folder / "late").exists()
+    assert 0 < sum(delays) < 2
