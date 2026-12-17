@@ -4,7 +4,7 @@ import os
 import shutil
 
 import pytest
-from conftest import executable, staged
+from conftest import container_site, fake_runtime, executable, staged
 from perfctl import worker
 from perfctl.common import publish, read
 from perfctl.site import Site
@@ -13,6 +13,8 @@ from perfctl.site import Site
 @pytest.fixture
 def slurm(lab, tmp_path, monkeypatch):
     cfg, site, *_ = lab
+    container_site(site)
+    fake_runtime(tmp_path, monkeypatch)
     site.update(backend="slurm", worker="/fake-worker")
     bin = tmp_path / "commands"
     bin.mkdir()

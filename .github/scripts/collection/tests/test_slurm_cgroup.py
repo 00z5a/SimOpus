@@ -79,7 +79,7 @@ def test_allocation_guards_both_steps_and_new_cpu_job(batch, monkeypatch, cpu_jo
         calls.append(command(root, work, meta, args))
         if len(calls) == 2:
             return ["/bin/false"], {}  # Lose the first verification after transfer.
-        return command(root, work, dict(meta, image=None), args)
+        return command(root, work, dict(meta, image=None, backend="manual"), args)
 
     monkeypatch.setattr(worker, "command", simulate)
     with pytest.raises(RuntimeError, match="verifier unavailable"):

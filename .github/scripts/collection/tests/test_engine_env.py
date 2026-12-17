@@ -40,7 +40,9 @@ def test_only_measurement_containers_receive_site_settings(
     assert engine_flags(cmd) == sorted(f"{k}={v}" for k, v in policy.items())
     verify, _ = worker.command(tmp_path, work, meta, ["bridge.py"])
     assert not engine_flags(verify)
-    _, env = worker.command(tmp_path, work, dict(meta, image=None), ["-m", "simopus"])
+    _, env = worker.command(
+        tmp_path, work, dict(meta, image=None, backend="manual"), ["-m", "simopus"]
+    )
     assert ENGINE.keys().isdisjoint(env)
 
 

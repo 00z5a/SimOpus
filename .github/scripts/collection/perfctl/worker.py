@@ -14,7 +14,7 @@ from contextlib import closing
 from pathlib import Path
 
 from .batch import cpu_set, host_cpu_count, rocm_device_count
-from .build import environment, inspect_bundle
+from .build import IMAGE, environment, inspect_bundle
 from .common import digest, name, publish, read, require, sync
 from .models import fingerprint, inputs, verify_models
 
@@ -284,6 +284,16 @@ def check_rocm_devices(devices, count):
     )
 
 
+def approved_image(site, image):
+    if site.get("backend") in ("slurm", "direct"):
+        require(
+            isinstance(image, str)
+            and re.fullmatch(IMAGE, image)
+            and image in site.get("images", []),
+            "image not staged",
+        )
+
+
 def command(root, work, meta, args):
     # The collector persists its argv and worker paths in the database.
     # Keep host home directories out of those records.
@@ -294,22 +304,8 @@ def command(root, work, meta, args):
     env["SIMOPUS_SCRATCH_DIR"] = str(work / "scratch")
     env["SIMOPUS_CACHE_DIR"] = str(work / "cache")
     if not meta["image"]:
-        for key in (
-            "HIP_VISIBLE_DEVICES",
-            "ROCR_VISIBLE_DEVICES",
-            "CUDA_VISIBLE_DEVICES",
-        ):
-            if key in os.environ:
-                env[key] = os.environ[key]
-        cmd = [sys.executable, "-B", *args]
-        if args[0] == "-m" and (placement := meta.get("placement")):
-            cmd = [
-                "numactl",
-                "--physcpubind=" + placement["cpus"],
-                "--membind=" + str(placement["numa"]),
-                *cmd,
-            ]
-        return cmd, env
+        require(meta.get("backend") == "manual", "container image required")
+        return [sys.executable, "-B", *args], env
     # Only the read-only bundle, checkpoint and this attempt's scratch enter the container.
     runtime = meta.get("runtime", "podman")
     backend = meta.get("backend")
@@ -557,6 +553,7 @@ def execute(
     )
     spec = meta["parts"][name(intent["part"])]
     site = site or {}
+    approved_image(site, meta["image"])
     meta["backend"] = site.get("backend")
     direct = meta["backend"] == "direct"
     meta["runtime"] = site.get("runtime", "podman")

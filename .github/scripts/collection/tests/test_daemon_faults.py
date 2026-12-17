@@ -16,7 +16,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
-from conftest import executable
+from conftest import container_site, fake_runtime, executable
 from perfctl import worker
 from perfctl.common import digest, publish, read
 from perfctl.site import Client, Site
@@ -136,6 +136,7 @@ class Slurm:
     def __init__(self, root, monkeypatch):
         self.root = root
         (root / "jobs").mkdir(parents=True)
+        fake_runtime(root, monkeypatch)
         executable(
             root / "sbatch",
             f"""[ ! -e {root}/sbatch.down ] || exit 1
@@ -161,7 +162,7 @@ echo "$job\"""",
         monkeypatch.setenv("PATH", f"{root}{os.pathsep}{os.environ['PATH']}")
 
     def site(self, site):
-        return dict(site, backend="slurm", worker="/fake-worker")
+        return container_site(dict(site, backend="slurm", worker="/fake-worker"))
 
     def set(self, job, state):
         """What accounting reports for a job from now on."""

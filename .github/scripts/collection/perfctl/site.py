@@ -25,7 +25,7 @@ from .build import IMAGE, describe_bundle, inspect_bundle
 from .common import digest, encode, name, publish, read, require, sha, sync
 from .delivery import BundleTransferError, header, install, send, ssh
 from .models import identities, verify_models
-from .worker import check_rocm_devices, container_options, execute
+from .worker import approved_image, check_rocm_devices, container_options, execute
 
 # The detached worker needs the site's runtime sockets and user session.
 # Its collector receives a separate, explicit environment in worker.command.
@@ -162,10 +162,7 @@ class Site:
                 require(
                     os.access(self.config["worker"], os.X_OK), "missing direct worker"
                 )
-            if meta.get("image"):
-                require(
-                    meta["image"] in self.config.get("images", []), "image not staged"
-                )
+            approved_image(self.config, meta.get("image"))
             if not gpus:
                 require(
                     self.config.get("host_measurement") is True
@@ -558,6 +555,8 @@ class Site:
                 return status
             try:
                 verification = {
+                    "backend": self.backend,
+                    "images": self.config.get("images", []),
                     "runtime": self.verification_runtime(),
                     "shm_size": self.config.get("shm_size", "8g"),
                     "python_overlay": self.config.get("python_overlay"),

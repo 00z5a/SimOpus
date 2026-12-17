@@ -11,6 +11,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from conftest import container_site, fake_runtime
 from perfctl.models import fingerprint
 from perfctl.site import Client, Site
 from simopus_collection_daemon import client, reconciler, store
@@ -114,6 +115,7 @@ def test_move_taken_back_during_the_observation_cancels_nothing(
     station, tmp_path, monkeypatch
 ):
     start, site, *_ = station
+    container_site(site)
     host = second_site(site, tmp_path)
     queue = Slurm(tmp_path / "slurm", monkeypatch)
     site = queue.site(site)
@@ -146,6 +148,7 @@ def test_explicit_cancel_stops_the_replacement_a_move_had_queued(
     station, tmp_path, monkeypatch
 ):
     start, site, *_ = station
+    container_site(site)
     host = second_site(site, tmp_path)
     queue = Slurm(tmp_path / "slurm", monkeypatch)
     site = queue.site(site)
@@ -342,6 +345,8 @@ def test_move_asked_while_a_slot_is_refused_still_takes_the_waiting_task(
     from conftest import executable
 
     start, site, *_ = station
+    container_site(site)
+    fake_runtime(tmp_path, monkeypatch)
     host = second_site(site, tmp_path)
     go, settings, worker = (tmp_path / n for n in ("go", "direct.json", "worker"))
     direct = dict(

@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 import pytest
-from conftest import executable
+from conftest import container_site, fake_runtime, executable
 from perfctl.common import digest
 from perfctl.site import Site
 from simopus_collection_daemon import reconciler
@@ -186,8 +186,12 @@ def test_task_that_waits_for_a_slot_simply_moves(station, tmp_path):
     assert task(daemon, "r1") == kept
 
 
-def test_task_that_waits_for_the_slot_of_a_direct_host_can_move(station, tmp_path):
+def test_task_that_waits_for_the_slot_of_a_direct_host_can_move(
+    station, tmp_path, monkeypatch
+):
     start, site, *_ = station
+    container_site(site)
+    fake_runtime(tmp_path, monkeypatch)
     host = second_site(site, tmp_path)
     go, settings, worker = (tmp_path / n for n in ("go", "direct.json", "worker"))
     direct = dict(
@@ -242,6 +246,7 @@ def test_queued_job_is_cancelled_and_moves_only_after_the_site_confirms(
     station, tmp_path, monkeypatch
 ):
     start, site, *_ = station
+    container_site(site)
     host = second_site(site, tmp_path)
     queue = Slurm(tmp_path / "slurm", monkeypatch)
     site = queue.site(site)
@@ -280,6 +285,7 @@ def test_queued_job_is_cancelled_and_moves_only_after_the_site_confirms(
 @pytest.mark.parametrize("seen_running", [True, False])
 def test_running_job_stays_where_it_is(station, tmp_path, monkeypatch, seen_running):
     start, site, *_ = station
+    container_site(site)
     host = second_site(site, tmp_path)
     queue = Slurm(tmp_path / "slurm", monkeypatch)
     site = queue.site(site)
@@ -312,6 +318,7 @@ def test_task_stays_while_its_original_site_cannot_confirm(
     station, tmp_path, monkeypatch
 ):
     start, site, *_ = station
+    container_site(site)
     host = second_site(site, tmp_path)
     queue = Slurm(tmp_path / "slurm", monkeypatch)
     site = queue.site(site)
@@ -404,6 +411,7 @@ def test_submission_without_an_answer_is_completed_and_cancelled_before_a_move(
     station, tmp_path, monkeypatch
 ):
     start, site, *_ = station
+    container_site(site)
     host = second_site(site, tmp_path)
     queue = Slurm(tmp_path / "slurm", monkeypatch)
     site = queue.site(site)
@@ -435,6 +443,7 @@ def test_reroute_back_to_where_the_task_is_takes_the_move_back(
     station, tmp_path, monkeypatch, began
 ):
     start, site, *_ = station
+    container_site(site)
     host = second_site(site, tmp_path)
     queue = Slurm(tmp_path / "slurm", monkeypatch)
     site = queue.site(site)
@@ -467,6 +476,7 @@ def test_reroute_back_to_where_the_task_is_takes_the_move_back(
 
 def test_reroute_given_twice_changes_nothing_more(station, tmp_path, monkeypatch):
     start, site, *_ = station
+    container_site(site)
     host = second_site(site, tmp_path)
     queue = Slurm(tmp_path / "slurm", monkeypatch)
     site = queue.site(site)
@@ -500,6 +510,7 @@ def test_move_changed_during_the_cancellation_costs_no_retry(
     station, tmp_path, monkeypatch
 ):
     start, site, *_ = station
+    container_site(site)
     host, spare = (second_site(site, tmp_path, alias) for alias in ("host", "spare"))
     queue = Slurm(tmp_path / "slurm", monkeypatch)
     site = queue.site(site)
@@ -641,6 +652,7 @@ def test_cancelling_an_attempt_outranks_a_move_asked_for_earlier(
     station, tmp_path, monkeypatch, began
 ):
     start, site, *_ = station
+    container_site(site)
     host = second_site(site, tmp_path)
     queue = Slurm(tmp_path / "slurm", monkeypatch)
     site = queue.site(site)
@@ -918,6 +930,7 @@ def test_reroute_registered_during_the_first_submission_is_not_lost(
     station, tmp_path, monkeypatch
 ):
     start, site, *_ = station
+    container_site(site)
     host = second_site(site, tmp_path)
     queue = Slurm(tmp_path / "slurm", monkeypatch)
     site = queue.site(site)

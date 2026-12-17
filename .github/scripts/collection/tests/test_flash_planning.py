@@ -80,11 +80,13 @@ def test_config_routes_by_measured_work(tmp_path, checkpoint, collections, gpus)
     }
     config.write_text(json.dumps({"schema_version": 3, "collect": {"sample": entry}}))
     root = tmp_path / "bundle"
-    prepare(Path(source), root, config=config)
+    image = "fixture@sha256:" + "a" * 64
+    prepare(Path(source), root, config=config, image=image)
     meta = inspect_bundle(root)
     assert meta["parts"]["flash"]["gpus"] == gpus
     settings = dict(
         backend="slurm",
+        images=[image],
         root=str(tmp_path / "site"),
         worker="/opt/perfctl/worker",
         gpu="mi355x",

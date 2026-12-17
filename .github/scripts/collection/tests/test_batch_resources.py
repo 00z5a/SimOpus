@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
-from conftest import staged
+from conftest import container_site, staged
 from perfctl import batch
 from perfctl.common import read
 from perfctl.site import Site
@@ -13,6 +13,7 @@ from perfctl.site import Site
 @pytest.fixture
 def prompts(lab):
     _, site, rev, *_ = lab
+    container_site(site)
     path = Path(site["root"]) / "builds" / rev / "tiny" / "bundle.json"
     meta = read(path)
     meta["parts"]["prompts"] = dict(meta["parts"]["gemm"], gpus=0)

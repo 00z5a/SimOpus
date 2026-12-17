@@ -216,7 +216,7 @@ def local(bundle, part, scratch, output):
     output.mkdir(parents=True)
 
     publish(output / "intent.json", intent)
-    return execute(bundle, scratch, output, intent)
+    return execute(bundle, scratch, output, intent, site={"backend": "manual"})
 
 
 def staged(lab, part="gemm", **fields):
@@ -238,3 +238,39 @@ def staged(lab, part="gemm", **fields):
         submitted="2026-01-01T00:00:00",
     )
     return request | fields
+
+
+FIXTURE_IMAGE = "fixture@sha256:" + "a" * 64
+
+
+def container_site(site):
+    """Give the lab's native scheduler a pinned image for each synthetic bundle."""
+    site["images"] = [FIXTURE_IMAGE]
+    site["devices"] = ["/dev/kfd", "/dev/dri/renderD128"]
+    for bundle in Path(site["root"]).glob("builds/*/tiny/bundle.json"):
+        meta = json.loads(bundle.read_text())
+        meta["image"] = FIXTURE_IMAGE
+        bundle.write_text(json.dumps(meta))
+    return site
+
+
+def fake_runtime(folder, monkeypatch):
+    """Run only the lab fixture from the two mounts that the worker supplied."""
+    monkeypatch.setenv("SIMOPUS_COLLECTION_DEVICES", "/dev/kfd,/dev/dri/renderD128")
+    monkeypatch.setenv("PATH", str(folder) + os.pathsep + os.environ["PATH"])
+    executable(
+        folder / "podman",
+        f"""exec {sys.executable} -I - "$@" <<'RUNTIME'
+import os,sys
+args=sys.argv[1:]
+mounts=[args[i+1].split(':') for i,x in enumerate(args) if x=='-v']
+index=args.index('--entrypoint')
+assert args[index+2]=={FIXTURE_IMAGE!r}
+payload=args[index+3:]
+for src,dest,mode in mounts:
+    if dest=='/perfctl/bundle':
+        os.environ['PYTHONPATH']=src+'/lib'
+    payload=[arg.replace(dest,src) for arg in payload]
+os.execv(sys.executable,[sys.executable,*payload])
+RUNTIME""",
+    )

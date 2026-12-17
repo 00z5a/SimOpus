@@ -3,7 +3,7 @@
 import os
 
 import pytest
-from conftest import executable, gateway, staged
+from conftest import container_site, executable, gateway, staged
 from perfctl import batch
 from perfctl.common import read
 from perfctl.site import Client, Site
@@ -246,6 +246,7 @@ def queue(lab, tmp_path, monkeypatch):
     """A Slurm site whose only native commands are the three recorded here."""
     cfg, site, *_ = lab
     site.update({k: v for k, v in SITE.items() if not k.startswith("host_")})
+    container_site(site)
     site["overrides"] = POLICY
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
     executable(tmp_path / "sbatch", f'echo "$*" >> {tmp_path}/calls\necho 320')
@@ -363,6 +364,7 @@ def test_backend_without_batch_flags_refuses_overrides(
     # No policy can make these backends honor a request they never read.
     site["overrides"] = POLICY
     if backend == "direct":
+        container_site(site)
         site.update(
             backend="direct",
             worker=str(program),

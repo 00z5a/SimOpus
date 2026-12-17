@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 import pytest
-from conftest import executable, staged
+from conftest import container_site, fake_runtime, executable, staged
 from perfctl import worker
 from perfctl.common import read
 from perfctl.site import Site
@@ -29,6 +29,8 @@ def native_site(lab, tmp_path, monkeypatch, backend):
         direct_node="node1",
         account="lab",
     )
+    container_site(s)
+    fake_runtime(tmp_path, monkeypatch)
     settings.write_text(json.dumps(s))
     monkeypatch.chdir(Path(__file__).resolve().parents[1])
     release = Path(__file__).resolve().parents[1]
@@ -81,6 +83,7 @@ def test_batch_worker_can_finish_without_controller(lab, tmp_path, monkeypatch):
         f"""printf '%s\\n' "$@" > {tmp_path}/args
 echo 441""",
     )
+    executable(tmp_path / "allocated-devices", "echo /dev/kfd,/dev/dri/renderD128")
     a = staged(lab)
     Site(s).submit(a)
     folder = Site(s).folder(a["attempt"])
@@ -116,7 +119,7 @@ def test_policy_checks_resources_before_any_claim(lab, tmp_path, monkeypatch):
         site.submit(a)
     assert not (tmp_path / "allocated").exists()
     assert not (site.folder(a["attempt"]) / "claimed").exists()
-    host = {"gpu": "mi355x", "parts": {"prompts": {"gpus": 0}}}
+    host = {"image": s["images"][0], "gpu": "mi355x", "parts": {"prompts": {"gpus": 0}}}
     s.update(host_measurement=True, host_partition="cpu", whole_node=False)
     with pytest.raises(ValueError, match="host"):
         site.check_placement(host, "prompts")
@@ -387,3 +390,36 @@ def test_shared_direct_rejects_host_or_unpinned_work(
     site, _, _ = shared_site(lab, tmp_path, monkeypatch)
     with pytest.raises(ValueError, match="shared direct"):
         site.check_shared_gpu(gpus, image)
+
+
+@pytest.mark.parametrize("backend", ["direct", "slurm"])
+@pytest.mark.parametrize("image", [None, "", "unapproved@sha256:" + "e" * 64])
+def test_native_placement_refuses_unapproved_staged_images(
+    lab, tmp_path, backend, image
+):
+    _, settings, rev, *_ = lab
+    worker_path = tmp_path / "worker"
+    executable(worker_path, "exit 1")
+    settings.update(
+        backend=backend,
+        worker=str(worker_path),
+        isolated=True,
+        gpu_count=1,
+        direct_node="node1",
+        images=["approved@sha256:" + "a" * 64],
+    )
+    bundle = Path(settings["root"]) / "builds" / rev / "tiny" / "bundle.json"
+    bundle.write_text(json.dumps(dict(read(bundle), image=image)))
+    gate = Site(settings)
+    intent = staged(lab)
+    with pytest.raises(ValueError, match="image not staged"):
+        gate.describe(intent)
+    assert not gate.folder(intent["attempt"]).exists()
+
+
+@pytest.mark.parametrize("backend", ["direct", "slurm"])
+def test_native_worker_refuses_uncontained_execution(tmp_path, backend):
+    with pytest.raises(ValueError, match="image"):
+        command(
+            tmp_path, tmp_path, dict(backend=backend, image=None), ["-m", "simopus"]
+        )

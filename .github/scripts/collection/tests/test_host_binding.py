@@ -151,7 +151,9 @@ def test_dynamic_policy_checked_at_admission_and_in_worker(tmp_path, change):
     site.update(change)
     image = site.pop("image")
     meta = dict(gpu="fixture", image=image, parts={"prompts": {"gpus": 0}})
-    with pytest.raises(ValueError, match="host_cpu_count"):
+    with pytest.raises(
+        ValueError, match="host_cpu_count" if image else "image not staged"
+    ):
         Site(site).check_placement(meta, "prompts")
     with pytest.raises(ValueError, match="host_cpu_count"):
         worker.host_placement(site, image)
@@ -436,7 +438,7 @@ def test_staged_host_part_needs_only_the_verifiers_cgroup(
         assert "placement" not in meta and args[0] == str(root / "bridge.py")
         cmd, _ = command(root, work, meta, args)
         calls.append(cmd)
-        return command(root, work, dict(meta, image=None), args)
+        return command(root, work, dict(meta, image=None, backend="manual"), args)
 
     monkeypatch.setattr(worker, "command", verify)
     result = site.recover(intent) if recover else site.work(aid)

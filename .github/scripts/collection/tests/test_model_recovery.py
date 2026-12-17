@@ -27,7 +27,7 @@ def job(lab, tmp_path, monkeypatch):
     command = worker.command
 
     def native(root, work, meta, args):
-        return command(root, work, dict(meta, image=None), args)
+        return command(root, work, dict(meta, image=None, backend="manual"), args)
 
     monkeypatch.setattr(worker, "command", native)
     intent = staged(lab)

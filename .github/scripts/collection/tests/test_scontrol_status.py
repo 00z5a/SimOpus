@@ -8,7 +8,7 @@ unknown for ever. A site can let the controller answer while it still remembers.
 import os
 
 import pytest
-from conftest import executable, staged
+from conftest import container_site, executable, staged
 from perfctl.site import Site
 from simopus_collection_daemon import reconciler
 from test_daemon_faults import TINY, Slurm, task
@@ -33,6 +33,7 @@ def record(aid, state, job="320", **changes):
 def silent(lab, tmp_path, monkeypatch):
     """A queued attempt on a site where accounting and the queue say nothing."""
     cfg, site, *_ = lab
+    container_site(site)
     site.update(backend="slurm", worker="/fake-worker")
     commands = tmp_path / "commands"
     commands.mkdir()
