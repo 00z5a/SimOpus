@@ -8,7 +8,6 @@ import shutil
 import sqlite3
 import stat
 import subprocess
-import sys
 import tempfile
 import time
 from contextlib import closing, contextmanager
@@ -365,27 +364,22 @@ def check_rocm_devices(devices, count):
 
 
 def approved_image(site, image):
-    if site.get("backend") in ("slurm", "direct"):
-        require(
-            isinstance(image, str)
-            and re.fullmatch(IMAGE, image)
-            and image in site.get("images", []),
-            "image not staged",
-        )
+    require(
+        isinstance(image, str)
+        and re.fullmatch(IMAGE, image)
+        and image in site.get("images", []),
+        "image not staged",
+    )
 
 
 def command(root, work, meta, args):
     # The collector persists its argv and worker paths in the database.
     # Keep host home directories out of those records.
-    source, output = (CONTAINER_ROOT, CONTAINER_WORK) if meta["image"] else (root, work)
+    require(meta["image"], "container image required")
+    source, output = CONTAINER_ROOT, CONTAINER_WORK
     env = environment(source, output)
     env.update(meta.get("runtime_env", {}))
     env["SIMOPUS_PERFDB_DIR"] = str(output)
-    env["SIMOPUS_SCRATCH_DIR"] = str(work / "scratch")
-    env["SIMOPUS_CACHE_DIR"] = str(work / "cache")
-    if not meta["image"]:
-        require(meta.get("backend") == "manual", "container image required")
-        return [sys.executable, "-B", *args], env
     # Only the read-only bundle, checkpoint and this attempt's scratch enter the container.
     runtime = meta.get("runtime", "podman")
     backend = meta.get("backend")
@@ -462,8 +456,7 @@ def command(root, work, meta, args):
         else:
             allocated = os.getenv("SIMOPUS_COLLECTION_DEVICES")
             devices = allocated.split(",") if allocated else []
-        if backend in ("direct", "slurm"):
-            require(isinstance(devices, list) and devices, "missing allocated devices")
+        require(isinstance(devices, list) and devices, "missing allocated devices")
         if (count := meta.get("rocm_device_count")) is not None:
             check_rocm_devices(devices, count)
         for dev in devices:
@@ -817,13 +810,8 @@ def _execute(
                 "--perfdb-dir",
                 str(work),
             ]
-            if meta["image"]:
-                args += ["--image", meta["image"]]
-            bound_host = (
-                not spec["gpus"]
-                and bool(meta["image"])
-                and meta["inherit_slurm_cgroup"]
-            )
+            args += ["--image", meta["image"]]
+            bound_host = not spec["gpus"] and meta["inherit_slurm_cgroup"]
             try:
                 count = rocm_device_count(site, spec["gpus"], meta["image"])
                 measurement = dict(meta, rocm_device_count=count)
@@ -860,10 +848,9 @@ def _execute(
             work.mkdir(parents=True, exist_ok=False)
             (work / "cache").mkdir()
             (work / "scratch").mkdir()
-            if meta["image"]:
-                # Pre-create the non-root AITER user JIT dir so imports never
-                # copy root-only cache files from an upstream ROCm image.
-                (work / ".aiter/jit/build").mkdir(parents=True)
+            # Pre-create the non-root AITER user JIT dir so imports never
+            # copy root-only cache files from an upstream ROCm image.
+            (work / ".aiter/jit/build").mkdir(parents=True)
             with database(root / "perfdb.sqlite") as seed:
                 require(
                     not seed.execute("select 1 from run").fetchone()
@@ -887,7 +874,7 @@ def _execute(
                 save_stderr(work, dest)
                 return failure
             if code:
-                if meta["image"] and code in (125, 126, 127):
+                if code in (125, 126, 127):
                     failure = fail(
                         "container launch failed, inspect site runtime", retryable=False
                     )

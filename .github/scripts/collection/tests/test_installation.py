@@ -68,3 +68,10 @@ def test_installation_notes_explain_socket_and_ref_trust():
         "approval",
     ):
         assert phrase in " ".join(notes.split())
+
+
+def test_production_worker_cannot_construct_an_offline_command(tmp_path):
+    from offline import container_command
+
+    with pytest.raises(ValueError, match="container image required"):
+        container_command(tmp_path, tmp_path, {"backend": "manual", "image": None}, [])

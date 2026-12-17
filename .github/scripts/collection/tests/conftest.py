@@ -9,20 +9,19 @@ import uuid
 from pathlib import Path
 
 import pytest
+import offline
 from perfctl.build import describe_bundle, inspect_bundle, inventory
 from perfctl.common import digest, publish, require
 from perfctl.worker import execute
 
 
+offline.enable()
 OFFLINE = Path(__file__).with_name("offline.py")
 
 
 @pytest.fixture(autouse=True)
 def offline_commands(tmp_path, monkeypatch):
     """Fail on an incomplete test double, even on a configured submit host."""
-    from perfctl import site
-
-    monkeypatch.setattr(site, "BACKENDS", (*site.BACKENDS, "manual"))
     blocked = tmp_path / "offline-bin"
     blocked.mkdir()
     calls = blocked / "unexpected"

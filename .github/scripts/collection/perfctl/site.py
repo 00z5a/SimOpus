@@ -136,7 +136,7 @@ class Site:
 
     def check_approval(self, intent):
         """Check declared policy even before the first package reaches this site."""
-        managed = self.backend != "manual" and "package" in intent
+        managed = "package" in intent
         direct = "profile" not in intent
         if direct:
             # No reviewed name stands for a direct input. The site opts in, then
@@ -155,11 +155,7 @@ class Site:
         # Installation and placement always check the actual bundle
         # independently of this early check.
         if managed and (direct or "image" in intent):
-            require(
-                intent.get("image")
-                and intent["image"] in self.config.get("images", []),
-                "image not staged",
-            )
+            approved_image(self.config, intent.get("image"))
 
     def check_placement(self, meta, part):
         container_options(self.config, measuring=True)
@@ -167,46 +163,46 @@ class Site:
             rocm_device_count(
                 self.config, meta["parts"][part]["gpus"], meta.get("image")
             )
-        if self.backend != "manual":
-            require(
-                Path(self.config["worker"]).is_absolute(), "use an absolute worker path"
-            )
-            require(meta["gpu"] == self.config["gpu"], "wrong site GPU class")
-            require(
-                set(meta.get("model_paths", {}).values())
-                <= self.config.get("model_mounts", {}).keys(),
-                "unapproved site model mount",
-            )
-            gpus = meta["parts"][part]["gpus"]
-            validate_capacity(self.config, gpus)
-            if self.backend == "direct":
-                if self.config.get("isolated") is False:
-                    self.check_shared_gpu(gpus)
-                else:
-                    require(
-                        self.config.get("gpu_count")
-                        and self.config.get("isolated") is True,
-                        "direct workers require a dedicated isolated host",
-                    )
-                name(self.config.get("direct_node"))
+        self.check_allocation(meta, part)
+
+    def check_allocation(self, meta, part):
+        require(
+            Path(self.config["worker"]).is_absolute(), "use an absolute worker path"
+        )
+        require(meta["gpu"] == self.config["gpu"], "wrong site GPU class")
+        require(
+            set(meta.get("model_paths", {}).values())
+            <= self.config.get("model_mounts", {}).keys(),
+            "unapproved site model mount",
+        )
+        gpus = meta["parts"][part]["gpus"]
+        validate_capacity(self.config, gpus)
+        if self.backend == "direct":
+            if self.config.get("isolated") is False:
+                self.check_shared_gpu(gpus)
+            else:
                 require(
-                    os.access(self.config["worker"], os.X_OK), "missing direct worker"
+                    self.config.get("gpu_count")
+                    and self.config.get("isolated") is True,
+                    "direct workers require a dedicated isolated host",
                 )
-            approved_image(self.config, meta.get("image"))
-            if not gpus:
-                require(
-                    self.config.get("host_measurement") is True
-                    and self.config.get("host_gpu_visible") is True,
-                    "host requires isolated CPU/NUMA placement and GPU visibility",
-                )
-                if "host_cpu_count" in self.config:
-                    require(meta.get("image"), "host_cpu_count requires an image")
-                else:
-                    node = self.config.get("host_numa")
-                    require(type(node) is int and node >= 0, "invalid host NUMA node")
-                host_cpu_count(self.config)
-                if self.backend == "slurm":
-                    name(self.config.get("host_partition"))
+            name(self.config.get("direct_node"))
+            require(os.access(self.config["worker"], os.X_OK), "missing direct worker")
+        approved_image(self.config, meta.get("image"))
+        if not gpus:
+            require(
+                self.config.get("host_measurement") is True
+                and self.config.get("host_gpu_visible") is True,
+                "host requires isolated CPU/NUMA placement and GPU visibility",
+            )
+            if "host_cpu_count" in self.config:
+                require(meta.get("image"), "host_cpu_count requires an image")
+            else:
+                node = self.config.get("host_numa")
+                require(type(node) is int and node >= 0, "invalid host NUMA node")
+            host_cpu_count(self.config)
+            if self.backend == "slurm":
+                name(self.config.get("host_partition"))
 
     def verification_runtime(self):
         return self.config.get(
@@ -365,10 +361,13 @@ class Site:
         except FileExistsError:
             return self.observe(intent)
         sync(folder)
+        job = self.launch(folder, intent, locks)
+        publish(folder / "job.json", name(job))
+        return self.observe(intent)
+
+    def launch(self, folder, intent, locks):
         aid = intent["attempt"]
-        if self.backend == "manual":
-            job = aid
-        elif self.backend == "direct":
+        if self.backend == "direct":
             job = "direct-" + aid
             with (folder / "worker.log").open("ab") as log:
                 subprocess.Popen(
@@ -384,15 +383,11 @@ class Site:
                         "PYTHONDONTWRITEBYTECODE": "1",
                     },
                 )
-        else:
-            job = submit_batch(self.config, intent)
-        publish(folder / "job.json", name(job))
-        return self.observe(intent)
+            return job
+        return submit_batch(self.config, intent)
 
     def scheduler(self, intent, job):
         aid = intent["attempt"]
-        if self.backend == "manual":
-            return dict(state="QUEUED" if job else "UNKNOWN", job=job)
         if self.backend == "direct":
             with (self.folder(aid) / "direct.lock").open("a") as lock:
                 try:
@@ -535,8 +530,7 @@ class Site:
                 if status["state"] == "STAGED":
                     native_status = self.scheduler(intent, job)
                     require(
-                        self.backend == "manual"
-                        or native_status["state"] not in ("QUEUED", "RUNNING"),
+                        native_status["state"] not in ("QUEUED", "RUNNING"),
                         "active allocation",
                     )
                 require(
@@ -629,10 +623,8 @@ class Site:
                 self.folder(intent["attempt"]) / "cancel.json",
                 {"attempt": intent["attempt"]},
             )
-        elif self.backend == "slurm":
-            native(["scancel", status["job"]])
         else:
-            raise ValueError("manual queue has no scheduler")
+            native(["scancel", status["job"]])
         return {"state": "CANCEL_REQUESTED"}
 
     def work(self, aid):
