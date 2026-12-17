@@ -162,3 +162,17 @@ def test_invalid_gateway_rejected_before_ssh_or_file_io(monkeypatch, tmp_path, g
     with pytest.raises(ValueError, match="invalid site gateway"):
         client.call("retrieve", {}, dest)
     assert not dest.exists()
+
+
+@pytest.mark.parametrize("key", ["slurm_gateway", "spur_adapter", "no_requeue"])
+def test_removed_site_options_are_rejected_at_both_boundaries(lab, station, key):
+    from perfctl.site import Site
+
+    start, site, *_ = station
+    settings = dict(site, **{key: False})
+    with pytest.raises(ValueError, match=key):
+        Site(settings)
+    with pytest.raises(ValueError, match=key):
+        start(sites={"test": settings})
+    with pytest.raises(ValueError, match=key):
+        start(sites={"test": {"ssh": "gateway", key: False}})

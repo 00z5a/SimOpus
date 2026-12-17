@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 
 from perfctl.common import name, read, require
-from perfctl.site import Client
+from perfctl.site import Client, check_site_options
 
 CONFIG = "/etc/simopus-collection-daemon/daemon.json"
 DATA = "/var/lib/simopus-collection-daemon"
@@ -48,6 +48,7 @@ def load(path):
     for alias, site in sites.items():
         name(alias)
         require(isinstance(site, dict), "invalid site entry")
+        check_site_options(site)
         features = site.get("features", [])
         require(
             isinstance(features, list) and set(features) <= FEATURES,

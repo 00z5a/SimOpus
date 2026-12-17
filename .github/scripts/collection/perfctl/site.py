@@ -52,8 +52,14 @@ def has_receipt(path, *, directory=False):
     return True
 
 
+def check_site_options(config):
+    for key in ("slurm_gateway", "spur_adapter", "no_requeue"):
+        require(key not in config, f"unsupported site setting: {key}")
+
+
 class Site:
     def __init__(self, config):
+        check_site_options(config)
         self.config = config
         self.root = Path(config["root"]).resolve()
         self.backend = config["backend"]
