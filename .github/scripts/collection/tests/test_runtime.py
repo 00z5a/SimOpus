@@ -296,3 +296,13 @@ def test_overlay_rechecked_after_queue_admission(
     assert Site(lab[1]).observe(intent)["state"] == "FAILED"
     with pytest.raises(ValueError, match="python_overlay"):
         worker.command(tmp_path, tmp_path / "work", meta, ["bridge.py"])
+
+
+@pytest.mark.parametrize("runtime", ["docker", "podman"])
+@pytest.mark.parametrize("args", [["-m", "simopus"], ["bridge.py"]])
+def test_site_containers_cannot_gain_privileges(tmp_path, runtime, args):
+    cmd, _ = worker.command(
+        tmp_path, tmp_path / "work", dict(runtime=runtime, image=IMAGE), args
+    )
+    flags = cmd[: cmd.index(IMAGE)]
+    assert "--cap-drop=ALL" in flags and "--security-opt=no-new-privileges" in flags

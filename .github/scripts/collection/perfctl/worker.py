@@ -353,6 +353,8 @@ def command(root, work, meta, args):
         "--rm",
         "--pull=never",
         "--network=none",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
         *options,
         "-v",
         f"{root}:{source}:ro",
