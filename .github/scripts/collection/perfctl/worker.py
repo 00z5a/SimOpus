@@ -21,6 +21,7 @@ from .common import (
     has_receipt,
     digest,
     name,
+    open_regular,
     publish,
     read,
     require,
@@ -491,22 +492,52 @@ def collect(cmd, env, work, dest, seconds):
 
 
 def save_stderr(work, dest):
-    """Copy diagnostics from a single regular-file descriptor after recording failure."""
-
-    def open_log(path, flags):
-        return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
-
+    """Copy diagnostics only after recording failure."""
     try:
         target = dest / "stderr"
         if os.path.lexists(target):
             return
-        with open(work / "stderr", "rb", opener=open_log) as source:
-            info = os.fstat(source.fileno())
-            if stat.S_ISREG(info.st_mode) and info.st_size:
+        with open_regular(work / "stderr") as source:
+            if os.fstat(source.fileno()).st_size:
                 publish(target, source)
     except (OSError, ValueError):
         # Missing or conflicting diagnostics must never change the retry policy.
         pass
+
+
+def receipt_json(path):
+    with open_regular(path) as stream:
+        return json.load(stream)
+
+
+def private_snapshot(work, folder):
+    """Keep SQLite, its sidecars and backup writes outside collector scratch."""
+    snapshot = folder / "snapshot.sqlite"
+    for filename in ("snapshot.sqlite", "perfdb.sqlite"):
+        source = work / filename
+        try:
+            stream = open_regular(source)
+        except FileNotFoundError:
+            continue
+        with stream, (folder / filename).open("xb") as out:
+            shutil.copyfileobj(stream, out)
+        if filename == "snapshot.sqlite":
+            return snapshot
+        # Include committed WAL pages from a collector that exited without a checkpoint.
+        for suffix in ("-wal", "-shm", "-journal"):
+            try:
+                sidecar = open_regular(work / (filename + suffix))
+            except FileNotFoundError:
+                continue
+            with sidecar, (folder / (filename + suffix)).open("xb") as out:
+                shutil.copyfileobj(sidecar, out)
+        with (
+            database(folder / filename) as db,
+            closing(sqlite3.connect(snapshot)) as copy,
+        ):
+            db.backup(copy)
+        return snapshot
+    return None
 
 
 def needs_model_check(dest, work):
@@ -543,7 +574,7 @@ def collector_receipt(dest, work, intent):
                 "missing verified collector receipt",
             )
             return None
-    record = read(path)
+    record = receipt_json(path)
     require(
         isinstance(record, dict)
         and record.keys() == {"attempt", "bundle", "result", "model_proof"}
@@ -753,7 +784,7 @@ def _execute(
             if not has_receipt(work / "stdout"):
                 return fail("missing CLI result")
             try:
-                with (work / "stdout").open("rb") as stream:
+                with open_regular(work / "stdout") as stream:
                     last = None
                     for last in stream:
                         pass
@@ -785,25 +816,16 @@ def _execute(
                 has_receipt(fallback)
                 publish(fallback, receipt or result)
                 raise
-        result = result or read(work / "result.json")
+        result = result or receipt_json(work / "result.json")
         if not receipt and not transfer.exists():
             publish(transfer, {"result": result})
         if not path.exists():
-            # SQLite backup includes any committed WAL pages after the CLI closes.
-            snapshot = work / "snapshot.sqlite"
-            if not has_receipt(snapshot):
-                if not has_receipt(work / "perfdb.sqlite"):
+            with tempfile.TemporaryDirectory(dir=dest) as tmp:
+                snapshot = private_snapshot(work, Path(tmp))
+                if snapshot is None:
                     return {"state": "STAGED", "reason": "missing measurement copy"}
-                with tempfile.TemporaryDirectory(dir=work) as tmp:
-                    backup = Path(tmp) / "backup.sqlite"
-                    with (
-                        database(work / "perfdb.sqlite") as db,
-                        closing(sqlite3.connect(backup)) as copy,
-                    ):
-                        db.backup(copy)
-                    backup.rename(snapshot)
-            publish(dest / "copy.json", {"digest": digest(snapshot)})
-            publish(path, snapshot)
+                publish(dest / "copy.json", {"digest": digest(snapshot)})
+                publish(path, snapshot)
 
     if not path.is_file():
         return {"state": "STAGED", "reason": "missing measurement copy"}

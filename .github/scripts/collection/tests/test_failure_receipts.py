@@ -183,3 +183,52 @@ def test_recovery_defaults_to_measurement_runtime(allocation, monkeypatch, overr
     monkeypatch.setattr("perfctl.site.execute", verify)
     site.recover(intent)
     assert seen == [override or "docker"]
+
+
+def test_scratch_outputs_are_opened_once_and_sqlite_only_sees_private_copies(
+    lab, monkeypatch
+):
+    settings = lab[1]
+    gate = Site(settings)
+    intent = staged(lab)
+    gate.submit(intent)
+    aid = intent["attempt"]
+    work = Path(settings["scratch"]) / aid
+    original = os.open
+    database = worker.database
+    checked = []
+
+    def observe_open(path, flags, *args, **kwargs):
+        if Path(path).parent == work and not flags & (os.O_WRONLY | os.O_RDWR):
+            assert flags & os.O_NOFOLLOW and flags & os.O_NONBLOCK
+            checked.append(Path(path).name)
+        return original(path, flags, *args, **kwargs)
+
+    def private(path, **options):
+        assert not path.is_relative_to(work)
+        return database(path, **options)
+
+    monkeypatch.setattr(os, "open", observe_open)
+    monkeypatch.setattr(worker, "database", private)
+    assert gate.work(aid)["state"] == "SEALED"
+    assert checked.count("stdout") == checked.count("perfdb.sqlite") == 1
+
+
+def test_bad_receipt_is_definitive_across_the_gateway(allocation, tmp_path):
+    intent, gate, aid = allocation
+    (gate.folder(aid) / "transfer").symlink_to(tmp_path / "missing")
+    answer = gate.request("observe", intent)
+    assert answer["state"] == "FAILED" and not answer["retryable"]
+    assert "transfer" in answer["reason"]
+
+
+def test_attestation_does_not_follow_a_dangling_snapshot(allocation, tmp_path):
+    from perfctl.common import InvalidReceipt
+
+    intent, gate, aid = allocation
+    (gate.folder(aid) / "staged.json").write_text("{}")
+    work = Path(gate.config["scratch"]) / aid
+    work.mkdir(parents=True)
+    (work / "snapshot.sqlite").symlink_to(tmp_path / "missing")
+    with pytest.raises(InvalidReceipt, match="snapshot.sqlite"):
+        gate.attest(aid, "lost", "check")

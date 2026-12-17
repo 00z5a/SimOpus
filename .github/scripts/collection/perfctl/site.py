@@ -229,6 +229,19 @@ class Site:
 
     def request(self, action, payload, stream=None):
         """Use the same receipt protocol for local calls and the SSH gateway."""
+        try:
+            return self._request(action, payload, stream)
+        except InvalidReceipt as exc:
+            if "attempt" not in payload:
+                raise
+            return dict(
+                state="FAILED",
+                attempt=payload["attempt"],
+                retryable=False,
+                reason=str(exc),
+            )
+
+    def _request(self, action, payload, stream):
         if action == "submit-bundle":
             require(stream is not None and "package" in payload, "missing package")
         elif action not in ("submit", "observe"):
@@ -525,7 +538,7 @@ class Site:
                     )
                 require(
                     not any(
-                        p.exists()
+                        has_receipt(p)
                         for p in (
                             folder / "perfdb.sqlite",
                             scratch / "snapshot.sqlite",

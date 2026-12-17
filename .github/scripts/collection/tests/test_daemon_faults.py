@@ -1070,8 +1070,13 @@ def test_attempt_the_site_cannot_read_does_not_stall_its_site(
     Site(site).work(later["attempt"])
     for _ in range(3):
         daemon.round()
-    stuck = task(daemon)
-    assert (stuck["status"], stuck["attempts"], stuck["remaining"]) == ("UNKNOWN", 1, 1)
+    failed = task(daemon)
+    assert (failed["status"], failed["attempts"], failed["remaining"]) == (
+        "NEEDS_ATTENTION",
+        1,
+        1,
+    )
+    assert "claimed" in failed["reason"]
     # The other request used the same site and must not wait for this one.
     assert daemon.handler.status("r2")["status"] == "READY"
 
