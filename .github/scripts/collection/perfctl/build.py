@@ -154,7 +154,7 @@ def prepare(
     draft=None,
     gpus=None,
     image=None,
-    captured=None,
+    captured,
     allowed_models=None,
     model_cache=None,
     split=False,
@@ -162,9 +162,6 @@ def prepare(
     """Build a bundle. With split, a job or plan becomes one part per launch."""
     source, output = source.resolve(), output.resolve()
     require(sum(map(bool, (config, plan, family))) == 1, "choose one input")
-    require(
-        not output.is_relative_to(source), "keep bundles outside the source checkout"
-    )
     require(not output.exists(), "bundle already exists")
     require(not family or checkpoint, "use an absolute checkpoint path")
     require(
@@ -187,19 +184,7 @@ def prepare(
             "pin image by digest",
         )
 
-    def git(*args):
-        return subprocess.check_output(
-            ["git", "--no-optional-locks", "-C", source, *args], text=True
-        ).strip()
-
-    if captured:
-        revision = sha(captured["revision"])
-    else:
-        revision = sha(git("rev-parse", "HEAD"))
-        require(
-            not git("status", "--porcelain", "--untracked-files=all"),
-            "use a clean isolated source checkout",
-        )
+    revision = sha(captured["revision"])
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         root = Path(tmp) / "bundle"
@@ -218,28 +203,7 @@ def prepare(
             GIT_CONFIG_NOSYSTEM="1",
         )
         subprocess.run(["git", "init", "-q", src], env=env, check=True)
-        if captured:
-            unpack_source(source, captured, src, env)
-        else:
-            subprocess.run(
-                [
-                    "git",
-                    "-C",
-                    src,
-                    "fetch",
-                    "-q",
-                    "--depth=1",
-                    source.as_uri(),
-                    revision,
-                ],
-                env=env,
-                check=True,
-            )
-            subprocess.run(
-                ["git", "-C", src, "checkout", "-q", "--detach", revision],
-                env=env,
-                check=True,
-            )
+        unpack_source(source, captured, src, env)
         subprocess.run(
             [
                 sys.executable,
@@ -420,8 +384,8 @@ with closing(sqlite3.connect(path)) as db:
             "checkpoint outside the model plan",
         )
         meta = dict(
-            tree=captured["source_pack"]["tree"] if captured else None,
-            recipe=captured["recipe"] if captured else None,
+            tree=captured["source_pack"]["tree"],
+            recipe=captured["recipe"],
             runtime_env=runtime_env,
             revision=revision,
             image=image,

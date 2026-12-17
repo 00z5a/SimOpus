@@ -66,3 +66,10 @@ def test_bundle_install_is_atomic_over_ssh(lab, tmp_path, monkeypatch):
     changed = dict(intent, bundle="0" * 64, attempt="d" * 32)
     assert c.call("submit-bundle", changed, archive)["state"] == "UNKNOWN"
     assert c.call("installed", intent)["bundle"] == descriptor["bundle"]
+
+
+def test_builder_requires_a_captured_source(tmp_path):
+    from perfctl.build import prepare
+
+    with pytest.raises(TypeError, match="captured"):
+        prepare(tmp_path / "checkout", tmp_path / "out", config=tmp_path / "job")

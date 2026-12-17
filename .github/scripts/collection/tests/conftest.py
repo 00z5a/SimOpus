@@ -3,6 +3,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import urllib.request
 import uuid
 from pathlib import Path
@@ -276,3 +277,18 @@ for src,dest,mode in mounts:
 os.execv(sys.executable,[sys.executable,*payload])
 RUNTIME""",
     )
+
+
+def prepare(source, output, **options):
+    """Run wheel integration tests through the same source capture as admission."""
+    from perfctl import build, revision
+
+    with tempfile.TemporaryDirectory() as tmp:
+        mirror = Path(tmp) / "git"
+        git(tmp, "init", "-q", "--bare", mirror)
+        git(mirror, "fetch", "-q", source, "HEAD:refs/heads/main")
+        pack = Path(tmp) / "source.pack"
+        record = revision.resolve(mirror, "main", capture=pack)
+        return build.prepare(
+            pack, output, captured=dict(record, recipe="a" * 64), **options
+        )

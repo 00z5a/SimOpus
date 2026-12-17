@@ -7,9 +7,9 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from conftest import local
+from conftest import local, prepare
 from perfctl import build, worker
-from perfctl.build import InputError, inspect_bundle, prepare
+from perfctl.build import InputError, inspect_bundle
 from perfctl.common import digest, read
 from test_upstream import run_helper
 
