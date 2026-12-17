@@ -47,7 +47,9 @@ def wait_for(path):
     assert path.is_file(), path.name
 
 
-def test_detached_direct_site_survives_disconnect(lab, tmp_path, monkeypatch):
+def test_direct_slot_stays_locked_until_the_detached_worker_exits(
+    lab, tmp_path, monkeypatch
+):
     cfg, s, rev = native_site(lab, tmp_path, monkeypatch, "direct")
     settings = tmp_path / "site.json"
     go = tmp_path / "release"
@@ -70,7 +72,11 @@ def test_detached_direct_site_survives_disconnect(lab, tmp_path, monkeypatch):
     del gate
     wait_for(folder / "complete.json")
     assert Site(s).observe(one)["state"] == "SEALED"
-    Site(s).submit(two)
+    # A worker may still hold the slot while returning its sealed receipt.
+    deadline = time.monotonic() + 20
+    while Site(s).submit(two)["state"] == "WAITING_FOR_SLOT":
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
     wait_for(Site(s).folder(other) / "complete.json")
 
 
