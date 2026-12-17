@@ -1,0 +1,816 @@
+"""One isolated allocation. The scheduler never needs the controller to finish."""
+
+import json
+import os
+import re
+import shutil
+import signal
+import sqlite3
+import stat
+import subprocess
+import sys
+import tempfile
+from contextlib import closing
+from pathlib import Path
+
+from .batch import cpu_set, host_cpu_count, rocm_device_count
+from .build import environment, inspect_bundle
+from .common import digest, name, publish, read, require, sync
+from .models import fingerprint, inputs, verify_models
+
+CONTAINER_ROOT = Path("/perfctl/bundle")
+CONTAINER_WORK = Path("/perfctl/work")
+HOST_BOUND = ".perfctl-host-bound"
+ENGINE_ENV_VALUES = {
+    "SGLANG_SET_CPU_AFFINITY": {"0"},
+    "GLOO_SOCKET_IFNAME": {"lo"},
+    "NCCL_SOCKET_IFNAME": {"lo"},
+    "MAX_JOBS": {str(n) for n in range(1, 33)},
+}
+
+# Run before sitecustomize or any code from the mounted wheel. A private
+# cgroup namespace exposes the process's cgroup at the root of its v2 mount.
+CHECK_CGROUP = """\
+import os, sys
+try:
+    group = os.stat("/sys/fs/cgroup")
+    if f"{group.st_dev}:{group.st_ino}" != sys.argv[1]:
+        raise ValueError("container left the Slurm allocation")
+    if sys.argv[2] == "--host-binding":
+        cpus, node, marker = sys.argv[3:6]
+        if os.sched_getaffinity(0) != set(map(int, cpus.split(","))):
+            raise ValueError("container changed host CPU affinity")
+        # Mems_allowed_list alone does not establish a binding policy.
+        with open("/proc/self/numa_maps", "rb") as maps:
+            policies = {line.split()[1] for line in maps}
+        if policies != {b"bind:" + node.encode()}:
+            raise ValueError("container lost host NUMA binding")
+        with open(marker, "x"):
+            pass
+        del sys.argv[2:6]
+except (AttributeError, IndexError, OSError, ValueError) as error:
+    print(error, file=sys.stderr)
+    sys.exit(125)
+os.execv(sys.executable, [sys.executable, *sys.argv[2:]])
+"""
+
+
+def slurm_cgroup():
+    """Identify the worker's actual Slurm cgroup, independent of namespace paths."""
+    job = os.environ.get("SLURM_JOB_ID", "")
+    try:
+        entry = Path("/proc/self/cgroup").read_text().strip()
+        path = Path(entry.removeprefix("0::"))
+        require(
+            job.isdecimal()
+            and entry.startswith("0::/")
+            and "\n" not in entry
+            and ".." not in path.parts
+            and f"job_{job}" in path.parts,
+            "missing Slurm job cgroup",
+        )
+        group = (Path("/sys/fs/cgroup") / path.relative_to("/")).stat()
+    except OSError as error:
+        raise ValueError("cannot identify Slurm job cgroup") from error
+    return f"{group.st_dev}:{group.st_ino}"
+
+
+def host_limits():
+    try:
+        allowed = re.findall(
+            r"^Mems_allowed_list:[ \t]*(.*)$",
+            Path("/proc/self/status").read_text(),
+            re.MULTILINE,
+        )
+        require(len(allowed) == 1, "missing or ambiguous host memory nodes")
+        return os.sched_getaffinity(0), cpu_set(allowed[0])
+    except (AttributeError, OSError) as error:
+        raise ValueError("cannot verify host CPU/NUMA placement") from error
+
+
+def node_cpus(node):
+    try:
+        local = Path(f"/sys/devices/system/node/node{node}/cpulist").read_text().strip()
+    except OSError as error:
+        raise ValueError("cannot verify host NUMA topology") from error
+    # A memory-only node can have an empty CPU list.
+    return cpu_set(local) if local else set()
+
+
+def host_placement(site, image):
+    if "host_cpu_count" not in site:
+        return dict(cpus=site.get("host_cpus"), numa=site.get("host_numa"))
+    require(image, "host_cpu_count requires an image")
+    count = host_cpu_count(site)
+    affinity, nodes = host_limits()
+    for node in sorted(nodes):
+        cpus = sorted(affinity & node_cpus(node))
+        if len(cpus) >= count:
+            return dict(cpus=",".join(map(str, cpus[:count])), numa=node)
+    raise ValueError("too few allocated host CPUs on any allowed NUMA node")
+
+
+def host_binding(placement):
+    """Recheck this batch task's affinity and memory nodes before starting Podman."""
+    cpus = cpu_set(placement.get("cpus"))
+    node = placement.get("numa")
+    require(type(node) is int and node >= 0, "invalid host NUMA node")
+    numactl = shutil.which("numactl")
+    require(numactl, "host measurement requires numactl")
+    affinity, nodes = host_limits()
+    require(cpus <= affinity, "host CPUs outside allocation")
+    require(node in nodes, "host NUMA node outside allocation")
+    require(cpus <= node_cpus(node), "host CPUs outside selected NUMA node")
+    prefix = [
+        os.path.abspath(numactl),
+        "--physcpubind=" + placement["cpus"],
+        f"--membind={node}",
+    ]
+    guard = ["--host-binding", ",".join(map(str, sorted(cpus))), str(node), HOST_BOUND]
+    return prefix, guard
+
+
+def binding_verified(work):
+    try:
+        return stat.S_ISREG((work / HOST_BOUND).lstat().st_mode)
+    except OSError:
+        return False
+
+
+def database(path):
+    require(path.is_file() and not path.is_symlink(), "expected a private SQLite file")
+    con = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+    con.execute("PRAGMA trusted_schema=OFF")
+    return closing(con)
+
+
+def validate(path, meta, job, spec, result):
+    with database(path) as db:
+        require(
+            db.execute("pragma quick_check").fetchall() == [("ok",)]
+            and not db.execute("pragma foreign_key_check").fetchone(),
+            "damaged PerfDB",
+        )
+        (invocation,) = db.execute(
+            'select invocation_id,source_revision,image,"plan" from invocation'
+        )
+        ident, revision, image, text = invocation
+        require(
+            revision == meta["revision"]
+            and (not meta["image"] or image == meta["image"]),
+            "invocation provenance mismatch",
+        )
+        plan = json.loads(text)
+        used = inputs(plan.get("launch", {}))
+        expected = meta.get("model_paths", {})
+        if "draft" not in used and spec["gpus"] == 0:
+            expected = {k: v for k, v in expected.items() if k != "draft"}
+        require(used == expected, "recorded model inputs differ from the bundle")
+        if spec["kind"] == "plan":
+            require(plan == read(job), "executed a different plan")
+        else:
+            require(
+                plan["source"]["job"] == job.read_text(), "executed a different job"
+            )
+        runs = db.execute(
+            "select run_id,status,gpu,framework_build,invocation_id,ended_at from run left join stack using(stack_id) order by run_id"
+        ).fetchall()
+        require(
+            result["status"] == "collection_complete"
+            and result["invocation_id"] == ident
+            and len(runs) == len(plan["runs"]) == len(result["runs"]) > 0,
+            "incomplete invocation",
+        )
+        for (rid, status, gpu, framework, i, ended), report in zip(
+            runs, result["runs"], strict=True
+        ):
+            require(
+                i == ident
+                and rid == report["run_id"]
+                and status == report["status"] == "completed"
+                and ended
+                and gpu == meta["gpu"]
+                and framework == meta["framework"],
+                "incompatible or incomplete run",
+            )
+        stacks = db.execute("select * from stack order by stack_id").fetchall()
+    return plan, fingerprint([list(row[1:]) for row in stacks])
+
+
+def container_options(settings, *, measuring):
+    """Validate the site's runtime policy on both sides of queue admission."""
+    runtime = settings.get("runtime", "podman")
+    require(runtime in ("podman", "docker"), "invalid container runtime")
+    inherit = settings.get("inherit_slurm_cgroup", False)
+    require(
+        type(inherit) is bool
+        and (
+            not inherit or (runtime == "podman" and settings.get("backend") == "slurm")
+        ),
+        "inherit_slurm_cgroup requires Slurm and Podman",
+    )
+    options = []
+    size = settings.get("shm_size", "8g")
+    if size is not None:
+        require(
+            isinstance(size, str) and re.fullmatch(r"[1-9][0-9]*[kmgKMG]?", size),
+            "invalid shm_size",
+        )
+        options.append("--shm-size=" + size)
+    overlay = settings.get("python_overlay")
+    if overlay is not None:
+        require(
+            isinstance(overlay, str) and ":" not in overlay, "invalid python_overlay"
+        )
+        path = Path(overlay)
+        # Compare with the original string. Path alone normalizes repeated
+        # separators and dot components, and a parent may be a symlink.
+        require(
+            path.is_absolute()
+            and overlay != "/"
+            and path.is_dir()
+            and str(path.resolve(strict=True)) == overlay,
+            "python_overlay must be a canonical absolute directory without symlinks",
+        )
+    if not measuring:
+        return options
+    engine = settings.get("engine_env", {})
+    require(
+        isinstance(engine, dict)
+        and all(
+            isinstance(value, str) and value in ENGINE_ENV_VALUES.get(key, ())
+            for key, value in engine.items()
+        ),
+        "invalid engine_env",
+    )
+    groups = settings.get("group_add", [])
+    require(isinstance(groups, list), "group_add must be a list")
+    for group in groups:
+        require(
+            isinstance(group, str)
+            and (
+                re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,31}", group)
+                or (re.fullmatch(r"[0-9]{1,10}", group) and int(group) < 2**32 - 1)
+            ),
+            "invalid group_add entry",
+        )
+        options.append("--group-add=" + group)
+    require(len(set(groups)) == len(groups), "duplicate group_add entry")
+    if "keep-groups" in groups:
+        require(
+            runtime == "podman" and len(groups) == 1,
+            "keep-groups requires Podman and no other groups",
+        )
+    return options
+
+
+def check_rocm_devices(devices, count):
+    # The approved mapper checks the scheduler masks and device identities.
+    # Compare its complete output to the allocation requested for this part.
+    renders = [dev for dev in devices if dev != "/dev/kfd"]
+    require(
+        devices.count("/dev/kfd") == 1
+        and len(set(renders)) == len(renders) == count
+        and all(
+            (match := re.fullmatch(r"/dev/dri/renderD([1-9][0-9]*)", dev))
+            and int(match[1]) >= 128
+            for dev in renders
+        ),
+        f"expected /dev/kfd and exactly {count} distinct ROCm render devices",
+    )
+
+
+def command(root, work, meta, args):
+    # The collector persists its argv and worker paths in the database.
+    # Keep host home directories out of those records.
+    source, output = (CONTAINER_ROOT, CONTAINER_WORK) if meta["image"] else (root, work)
+    env = environment(source, output)
+    env.update(meta.get("runtime_env", {}))
+    env["SIMOPUS_PERFDB_DIR"] = str(output)
+    env["SIMOPUS_SCRATCH_DIR"] = str(work / "scratch")
+    env["SIMOPUS_CACHE_DIR"] = str(work / "cache")
+    if not meta["image"]:
+        for key in (
+            "HIP_VISIBLE_DEVICES",
+            "ROCR_VISIBLE_DEVICES",
+            "CUDA_VISIBLE_DEVICES",
+        ):
+            if key in os.environ:
+                env[key] = os.environ[key]
+        cmd = [sys.executable, "-B", *args]
+        if args[0] == "-m" and (placement := meta.get("placement")):
+            cmd = [
+                "numactl",
+                "--physcpubind=" + placement["cpus"],
+                "--membind=" + str(placement["numa"]),
+                *cmd,
+            ]
+        return cmd, env
+    # Only the read-only bundle, checkpoint and this attempt's scratch enter the container.
+    runtime = meta.get("runtime", "podman")
+    backend = meta.get("backend")
+    measuring = args[0] == "-m"
+    # Keep ephemeral collector scratch and compiler caches on a short,
+    # node-local executable path inside the container (<=40 bytes; NFS scratch
+    # causes kernel-launch segfaults and long paths break AF_UNIX sockets),
+    # while keeping SIMOPUS_PERFDB_DIR on the attempt's transfer work tree.
+    env["SIMOPUS_SCRATCH_DIR"] = "/tmp/pc/s"
+    env["SIMOPUS_CACHE_DIR"] = "/tmp/pc/c"
+    # Satisfy getpass.getuser() under non-root numeric UIDs without leaking host identity.
+    env.setdefault("USERNAME", "perfctl")
+    env.setdefault("XDG_CACHE_HOME", "/tmp/pc/c")
+    env.setdefault("TORCHINDUCTOR_CACHE_DIR", "/tmp/pc/c/ind")
+    env.setdefault("TRITON_CACHE_DIR", "/tmp/pc/c/triton")
+    env.setdefault("FLYDSL_RUNTIME_CACHE_DIR", "/tmp/pc/c/flydsl")
+    options = container_options(meta, measuring=measuring)
+    host_env = None
+    cmd = [runtime]
+    python = ["-B"]
+    if meta.get("inherit_slurm_cgroup"):
+        # Older rootless Podman can move the process into a user systemd
+        # scope even with --cgroups=disabled. Keep the batch cgroup and
+        # verify its identity inside the same container before exec.
+        cmd.append("--cgroup-manager=cgroupfs")
+        options.append("--cgroups=disabled")
+        host_env = dict(os.environ, DBUS_SESSION_BUS_ADDRESS="unix:path=/dev/null")
+        if measuring and (placement := meta.get("placement")):
+            # With cgroups disabled the runtime can silently ignore cpusets.
+            prefix, guard = host_binding(placement)
+            cmd = [*prefix, *cmd]
+            python = [*guard, *python]
+        python = ["-I", "-S", "-B", "-c", CHECK_CGROUP, slurm_cgroup(), *python]
+    cmd += [
+        "run",
+        "--rm",
+        "--pull=never",
+        "--network=none",
+        *options,
+        "-v",
+        f"{root}:{source}:ro",
+        "-v",
+        f"{work}:{output}:rw",
+        "-w",
+        str(output),
+    ]
+    if overlay := meta.get("python_overlay"):
+        cmd.extend(["-v", f"{overlay}:/perfctl/python:ro"])
+        env["PYTHONPATH"] += ":/perfctl/python"
+    cmd.extend(["--user", f"{os.getuid()}:{os.getgid()}"])
+    if runtime == "podman":
+        cmd.extend(["--http-proxy=false", "--userns=keep-id"])
+    if measuring:
+        for key, value in meta.get("engine_env", {}).items():
+            require(
+                key not in env or env[key] == value,
+                f"engine_env conflicts with bundle runtime_env for {key}",
+            )
+            env[key] = value
+        if placement := meta.get("placement"):
+            cmd.extend(
+                [
+                    "--cpuset-cpus=" + placement["cpus"],
+                    "--cpuset-mems=" + str(placement["numa"]),
+                ]
+            )
+        for path in sorted(set(meta.get("model_paths", {}).values())):
+            require(not Path(path).is_relative_to("/perfctl"), "reserved model path")
+            cmd += ["-v", f"{meta.get('mounts', {}).get(path, path)}:{path}:ro"]
+    for key, value in env.items():
+        if key != "PATH":
+            cmd += ["-e", f"{key}={value}"]
+    # The site supplies only devices visible to this allocation.
+    if measuring:
+        if backend == "direct":
+            devices = meta.get("devices")
+        else:
+            allocated = os.getenv("PERFCTL_DEVICES")
+            devices = allocated.split(",") if allocated else []
+        if backend in ("direct", "slurm"):
+            require(isinstance(devices, list) and devices, "missing allocated devices")
+        if (count := meta.get("rocm_device_count")) is not None:
+            check_rocm_devices(devices, count)
+        for dev in devices:
+            require(
+                isinstance(dev, str)
+                and dev.startswith("/dev/")
+                and len(Path(dev).parts) > 2
+                and ":" not in dev
+                and ".." not in dev,
+                "invalid allocated device",
+            )
+            cmd += ["--device", dev]
+
+    def mounted(arg):
+        path = Path(arg)
+        for host, container in ((work, output), (root, source)):
+            if path.is_relative_to(host):
+                return str(container / path.relative_to(host))
+        return arg
+
+    cmd += ["--entrypoint", "python", meta["image"], *python, *map(mounted, args)]
+    return cmd, host_env
+
+
+def collect(cmd, env, work, dest, direct):
+    with (work / "stdout").open("wb") as out, (work / "stderr").open("wb") as err:
+        with subprocess.Popen(
+            cmd, cwd=work, env=env, stdout=out, stderr=err, start_new_session=direct
+        ) as proc:
+            if not direct:
+                return proc.wait()
+            while proc.poll() is None:
+                if (dest / "cancel.json").exists():
+                    # Signal only the process group we still own, never a
+                    # recycled PID from a receipt or a caller-supplied PID.
+                    os.killpg(proc.pid, signal.SIGTERM)
+                    try:
+                        return proc.wait(timeout=20)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                        return proc.wait()
+                try:
+                    return proc.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    continue
+            return proc.returncode
+
+
+def save_stderr(work, dest):
+    """Copy diagnostics from a single regular-file descriptor after recording failure."""
+
+    def open_log(path, flags):
+        return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+    try:
+        target = dest / "stderr"
+        if os.path.lexists(target):
+            return
+        with open(work / "stderr", "rb", opener=open_log) as source:
+            info = os.fstat(source.fileno())
+            if stat.S_ISREG(info.st_mode) and info.st_size:
+                publish(target, source)
+    except (OSError, ValueError):
+        # Missing or conflicting diagnostics must never change the retry policy.
+        pass
+
+
+def receipt_exists(path):
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(mode):
+        raise OSError("invalid worker receipt")
+    return True
+
+
+def needs_model_check(dest, work):
+    """Select the recovery allocation without reading or hashing the replica."""
+    return (
+        receipt_exists(dest / "collector.json")
+        or receipt_exists(work / "collector.json")
+    ) and not receipt_exists(dest / "models-verified.json")
+
+
+def successful_report(result):
+    return (
+        isinstance(result, dict)
+        and result.get("status") == "collection_complete"
+        and type(result.get("invocation_id")) is int
+        and isinstance(result.get("runs"), list)
+        and len(result["runs"]) > 0
+        and all(
+            isinstance(run, dict)
+            and type(run.get("run_id")) is int
+            and run.get("status") == "completed"
+            for run in result["runs"]
+        )
+    )
+
+
+def collector_receipt(dest, work, intent):
+    """Recover only an explicit success report with its pre-collection proof."""
+    path = dest / "collector.json"
+    if not receipt_exists(path):
+        path = work / "collector.json"
+        if not receipt_exists(path):
+            require(
+                not receipt_exists(dest / "models-verified.json"),
+                "missing verified collector receipt",
+            )
+            return None
+    record = read(path)
+    require(
+        isinstance(record, dict)
+        and record.keys() == {"attempt", "bundle", "result", "model_proof"}
+        and record.get("attempt") == intent["attempt"]
+        and record.get("bundle") == intent["bundle"]
+        and successful_report(record.get("result"))
+        and isinstance(record.get("model_proof"), dict)
+        and record["model_proof"]
+        and record["model_proof"].keys() == intent.get("models", {}).keys()
+        and all(
+            isinstance(v, str) and re.fullmatch("[a-f0-9]{64}", v)
+            for v in record["model_proof"].values()
+        ),
+        "invalid collector receipt",
+    )
+    if receipt_exists(dest / "models.json"):
+        require(
+            record["model_proof"] == read(dest / "models.json"),
+            "collector proof differs from admission",
+        )
+    if path.parent == work:
+        publish(dest / "collector.json", record)
+    return record
+
+
+def execute(
+    root,
+    scratch,
+    dest,
+    intent,
+    *,
+    resume_only=False,
+    mounts=None,
+    proof=None,
+    site=None,
+):
+    """Re-entry can finish a copy or validation, never rerun an interrupted collector."""
+    root, scratch, dest = map(Path.resolve, (root, scratch, dest))
+    dest.mkdir(parents=True, exist_ok=True)
+    if (dest / "complete.json").exists():
+        return read(dest / "complete.json")
+    if (dest / "failed.json").exists():
+        return read(dest / "failed.json")
+    meta = inspect_bundle(root)
+    meta["mounts"] = mounts or {}
+    require(
+        digest(root / "bundle.json") == intent["bundle"]
+        and meta.get("models", {}) == intent.get("models", {})
+        and meta["revision"] == intent["revision"],
+        "wrong prepared build",
+    )
+    spec = meta["parts"][name(intent["part"])]
+    site = site or {}
+    meta["backend"] = site.get("backend")
+    direct = meta["backend"] == "direct"
+    meta["runtime"] = site.get("runtime", "podman")
+    meta["inherit_slurm_cgroup"] = site.get("inherit_slurm_cgroup", False)
+    # Use only reviewed site settings for engine overrides and supplementary groups.
+    meta["engine_env"] = site.get("engine_env", {})
+    meta["group_add"] = site.get("group_add", [])
+    meta["shm_size"] = site.get("shm_size", "8g")
+    meta["python_overlay"] = site.get("python_overlay")
+    if direct:
+        meta["devices"] = site.get("devices")
+    # Only the site may choose CPUs, and only for the measurement.
+    meta.pop("placement", None)
+    job = root / spec["input"]
+    require(spec == intent["spec"] and digest(job) == spec["digest"], "plan changed")
+
+    def fail(reason, *, retryable=True):
+        record = {
+            "state": "FAILED",
+            "attempt": intent["attempt"],
+            "reason": reason,
+            "retryable": retryable,
+        }
+        publish(dest / "failed.json", record)
+        return record
+
+    work = scratch / name(intent["attempt"])
+    transfer = dest / "transfer"
+    path = dest / "perfdb.sqlite"
+    collected = dest / "collected.json"
+    cache = Path(site["root"]) / "verified-models" if "root" in site else None
+    receipt = collector_receipt(dest, work, intent) if meta.get("models") else None
+    result = receipt["result"] if receipt else None
+    if not collected.exists() or not path.exists():
+        record = read(transfer) if transfer.exists() else {}
+        # Older sites used a boolean transfer marker. Never infer a CLI report
+        # from a database alone, including a partially transferred database.
+        if not receipt and isinstance(record, dict):
+            result = record.get("result")
+        if not receipt and collected.exists():
+            result = read(collected)
+        if not result and not (work / "result.json").exists():
+            if (
+                resume_only
+                or transfer.exists()
+                or path.exists()
+                or (dest / "staged.json").exists()
+            ):
+                return {"state": "STAGED", "reason": "missing collector report"}
+            if direct and (dest / "cancel.json").exists():
+                return fail("cancelled before measurement", retryable=False)
+            args = [
+                "-m",
+                "simopus",
+                "collector",
+                "--run",
+                "--" + spec["kind"],
+                str(job),
+                "--perfdb-dir",
+                str(work),
+            ]
+            if meta["image"]:
+                args += ["--image", meta["image"]]
+            bound_host = (
+                not spec["gpus"]
+                and bool(meta["image"])
+                and meta["inherit_slurm_cgroup"]
+            )
+            try:
+                count = rocm_device_count(site, spec["gpus"], meta["image"])
+                measurement = dict(meta, rocm_device_count=count)
+                if not spec["gpus"] and (
+                    bound_host or "host_cpus" in site or "host_cpu_count" in site
+                ):
+                    measurement["placement"] = host_placement(site, meta["image"])
+                cmd, env = command(root, work, measurement, args)
+            except ValueError as error:
+                return fail(str(error), retryable=False)
+            try:
+                verified = verify_models(meta, mounts, cache=cache, proof=proof)
+            except (OSError, ValueError):
+                fail(
+                    "model replica unavailable or changed before execution",
+                    retryable=False,
+                )
+                raise
+            # This fence lives outside scratch and survives allocation loss.
+            (dest / "started").mkdir()
+            sync(dest)
+            work.mkdir(parents=True, exist_ok=False)
+            (work / "cache").mkdir()
+            (work / "scratch").mkdir()
+            if meta["image"]:
+                # Pre-create the non-root AITER user JIT dir so imports never
+                # copy root-only cache files from an upstream ROCm image.
+                (work / ".aiter/jit/build").mkdir(parents=True)
+            with database(root / "perfdb.sqlite") as seed:
+                require(
+                    not seed.execute("select 1 from run").fetchone()
+                    and not seed.execute("select 1 from invocation").fetchone(),
+                    "seed contains runs",
+                )
+            shutil.copyfile(root / "perfdb.sqlite", work / "perfdb.sqlite")
+            try:
+                code = collect(cmd, env, work, dest, direct)
+            except OSError:
+                return fail("collector runtime unavailable", retryable=False)
+            # numactl can fail with status 1 before Podman starts. Only the
+            # verified in-container guard can distinguish this from a
+            # collector failure in this attempt's fresh work directory.
+            if bound_host and not binding_verified(work):
+                failure = fail("host CPU/NUMA binding failed", retryable=False)
+                save_stderr(work, dest)
+                return failure
+            if code:
+                if meta["image"] and code in (125, 126, 127):
+                    failure = fail(
+                        "container launch failed, inspect site runtime", retryable=False
+                    )
+                else:
+                    failure = fail(f"collector exit {code}, see site stderr")
+                save_stderr(work, dest)
+                return failure
+            try:
+                with (work / "stdout").open("rb") as stream:
+                    last = None
+                    for last in stream:
+                        pass
+                result = json.loads(last or b"")
+                require(successful_report(result), "invalid CLI result")
+            except ValueError:
+                return fail("invalid CLI result")
+            # The CLI succeeded. Fence scheduler failures before SQLite backup
+            # or the potentially long second pass over the model tree.
+            if verified:
+                receipt = dict(
+                    attempt=intent["attempt"],
+                    bundle=intent["bundle"],
+                    result=result,
+                    model_proof=verified,
+                )
+            try:
+                if receipt:
+                    publish(dest / "collector.json", receipt)
+                else:
+                    publish(transfer, {"result": result})
+            except OSError:
+                # Preserve the report on surviving scratch if the durable
+                # store is temporarily unavailable. Never synthesize it later.
+                if receipt:
+                    publish(work / "collector.json", receipt)
+                else:
+                    publish(work / "result.json", result)
+                raise
+        result = result or read(work / "result.json")
+        if not receipt and not transfer.exists():
+            publish(transfer, {"result": result})
+        if not path.exists():
+            # SQLite backup includes any committed WAL pages after the CLI closes.
+            snapshot = work / "snapshot.sqlite"
+            if not snapshot.exists():
+                if not (work / "perfdb.sqlite").is_file():
+                    return {"state": "STAGED", "reason": "missing measurement copy"}
+                with tempfile.TemporaryDirectory(dir=work) as tmp:
+                    backup = Path(tmp) / "backup.sqlite"
+                    with (
+                        database(work / "perfdb.sqlite") as db,
+                        closing(sqlite3.connect(backup)) as copy,
+                    ):
+                        db.backup(copy)
+                    backup.rename(snapshot)
+            publish(dest / "copy.json", {"digest": digest(snapshot)})
+            publish(path, snapshot)
+
+    if not path.is_file():
+        return {"state": "STAGED", "reason": "missing measurement copy"}
+    if (dest / "copy.json").exists() and digest(path) != read(dest / "copy.json")[
+        "digest"
+    ]:
+        return {"state": "STAGED", "reason": "transfer digest mismatch"}
+    if receipt:
+        checked = dict(
+            attempt=intent["attempt"],
+            bundle=intent["bundle"],
+            collector=fingerprint(receipt),
+        )
+        marker = dest / "models-verified.json"
+        if needs_model_check(dest, work):
+            try:
+                verify_models(
+                    meta,
+                    mounts if mounts is not None else site.get("model_mounts"),
+                    cache=cache,
+                    proof=receipt["model_proof"],
+                )
+            except OSError:
+                return {"state": "STAGED", "reason": "model verification unavailable"}
+            except ValueError:
+                return fail("model replica changed during execution", retryable=False)
+            publish(marker, checked)
+        else:
+            require(read(marker) == checked, "invalid model verification receipt")
+        # Legacy workers treat transfer and collected.json as already verified.
+        publish(transfer, {"result": result})
+    if result is not None:
+        publish(collected, result)
+    result = read(collected)
+    try:
+        plan, stack = validate(path, meta, job, spec, result)
+    except sqlite3.OperationalError:
+        # A temporary lock or storage error says nothing about row coverage.
+        # Preserve the staged bytes and let a later recovery retry the read.
+        return {"state": "STAGED", "reason": "SQLite verification unavailable"}
+    except (ValueError, KeyError, TypeError, sqlite3.DatabaseError):
+        return fail("invocation, platform, run or input validation failed")
+    # Verify a disposable copy. Keep captured bytes immutable even if a verifier writes.
+
+    scratch.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=scratch) as tmp:
+        folder = Path(tmp)
+        shutil.copyfile(path, folder / "perfdb.sqlite")
+        publish(folder / "plan.json", plan)
+        args = [
+            str(root / "bridge.py"),
+            meta["revision"],
+            str(folder),
+            str(folder / "plan.json"),
+        ]
+        if spec["kind"] == "config":
+            args.append(str(job))
+        cmd, env = command(root, folder, meta, args)
+        proc = subprocess.run(
+            cmd, cwd=folder, env=env, capture_output=True, check=False
+        )
+        if proc.returncode:
+            (dest / "coverage.log").write_bytes(proc.stdout + proc.stderr)
+            if proc.returncode == 3:
+                return fail("coverage check failed, see site coverage.log")
+            raise RuntimeError("verifier unavailable, resume staged validation")
+    marker = dict(
+        state="SEALED",
+        attempt=intent["attempt"],
+        revision=meta["revision"],
+        bundle=intent["bundle"],
+        part=intent["part"],
+        digest=digest(path),
+        size=path.stat().st_size,
+        runs=[r["run_id"] for r in result["runs"]],
+        facts=dict(
+            models=meta.get("models", {}),
+            gpu=meta["gpu"],
+            framework=meta["framework"],
+            image=meta["image"],
+            plan=fingerprint(plan),
+            stack=stack,
+            invocation=result["invocation_id"],
+        ),
+    )
+    sync(dest)
+    publish(dest / "complete.json", marker)
+    return marker

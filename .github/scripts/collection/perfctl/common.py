@@ -1,0 +1,81 @@
+"""File identities and crash-safe publication on a POSIX store."""
+
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import tempfile
+from pathlib import Path
+
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def name(value):
+    require(
+        isinstance(value, str)
+        and ".." not in value
+        and not value.endswith((".", ".lock"))
+        and re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}", value),
+        "invalid identifier",
+    )
+    return value
+
+
+def sha(value):
+    require(re.fullmatch("[0-9a-f]{40}", value), "expected a full commit")
+    return value
+
+
+def encode(obj):
+    return (
+        json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n"
+    ).encode()
+
+
+def read(path):
+    return json.loads(Path(path).read_bytes())
+
+
+def stream_digest(stream):
+    h = hashlib.sha256()
+    for block in iter(lambda: stream.read(1048576), b""):
+        h.update(block)
+    return h.hexdigest()
+
+
+def digest(path):
+    with Path(path).open("rb") as f:
+        return stream_digest(f)
+
+
+def sync(directory):
+    fd = os.open(directory, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def publish(path, value):
+    """Publish a path, open binary stream or JSON value without replacing a winner."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent) as f:
+        if isinstance(value, Path):
+            with value.open("rb") as source:
+                shutil.copyfileobj(source, f)
+        elif isinstance(value, io.BufferedIOBase):
+            shutil.copyfileobj(value, f)
+        else:
+            f.write(encode(value))
+        f.flush()
+        os.fsync(f.fileno())
+        try:
+            os.link(f.name, path)
+        except FileExistsError:
+            require(digest(f.name) == digest(path), "immutable file conflict")
+        sync(path.parent)
