@@ -5,7 +5,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import sqlite3
 import stat
 import subprocess
@@ -28,7 +27,7 @@ from .common import (
     require,
     sync,
 )
-from .containers import bounded_run, identity, managed, resource_limits
+from .containers import bounded_run, identity, managed, resource_limits, stop_process
 from .delivery import MAX_DATABASE, MAX_INPUT
 from .models import fingerprint, inputs, verify_models
 
@@ -498,38 +497,37 @@ def command(root, work, meta, args):
     return cmd, host_env
 
 
+class CollectionTimeout(subprocess.TimeoutExpired):
+    """Only the worker's measurement deadline expired."""
+
+
 def collect(cmd, env, work, dest, seconds):
     deadline = time.monotonic() + seconds if seconds is not None else None
-    with (work / "stdout").open("wb") as out, (work / "stderr").open("wb") as err:
-        with (
-            subprocess.Popen(
-                cmd,
-                cwd=work,
-                env=env,
-                stdout=out,
-                stderr=err,
-                start_new_session=deadline is not None,
-            ) as proc,
-            managed(cmd, env),
-        ):
+    with (
+        (work / "stdout").open("wb") as out,
+        (work / "stderr").open("wb") as err,
+        managed(cmd, env),
+        subprocess.Popen(
+            cmd, cwd=work, env=env, stdout=out, stderr=err, start_new_session=True
+        ) as proc,
+    ):
+        try:
             if deadline is None:
                 return proc.wait()
             while proc.poll() is None:
                 remaining = deadline - time.monotonic()
-                if remaining <= 0 or (dest / "cancel.json").exists():
-                    # Stop the client first so it cannot race the final forced removal.
-                    os.killpg(proc.pid, signal.SIGTERM)
-                    try:
-                        proc.wait(timeout=1)
-                    except subprocess.TimeoutExpired:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                        proc.wait()
-                    return 124 if remaining <= 0 else 1
+                if remaining <= 0:
+                    raise CollectionTimeout(cmd, seconds)
+                if (dest / "cancel.json").exists():
+                    return 1
                 try:
                     return proc.wait(timeout=min(remaining, 1))
                 except subprocess.TimeoutExpired:
                     continue
             return proc.returncode
+        finally:
+            # Stop the client before forced removal, including on SIGTERM.
+            stop_process(proc, group=True)
 
 
 def log_tail(path, limit):
@@ -877,6 +875,10 @@ def _execute(
             shutil.copyfile(root / "perfdb.sqlite", work / "perfdb.sqlite")
             try:
                 code = collect(cmd, env, work, dest, wall_time(site))
+            except CollectionTimeout:
+                failure = fail("direct collection time limit exceeded", retryable=False)
+                save_stderr(work, dest)
+                return failure
             except OSError:
                 return fail("collector runtime unavailable", retryable=False)
             # numactl can fail with status 1 before Podman starts. Only the
@@ -887,11 +889,7 @@ def _execute(
                 save_stderr(work, dest)
                 return failure
             if code:
-                if direct and code == 124:
-                    failure = fail(
-                        "direct collection time limit exceeded", retryable=False
-                    )
-                elif meta["image"] and code in (125, 126, 127):
+                if meta["image"] and code in (125, 126, 127):
                     failure = fail(
                         "container launch failed, inspect site runtime", retryable=False
                     )

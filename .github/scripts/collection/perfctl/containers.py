@@ -3,10 +3,11 @@
 import os
 import re
 import selectors
+import signal
 import subprocess
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from .build import IMAGE
@@ -153,13 +154,36 @@ def sandbox(settings, role):
         subprocess.run(cmd, check=True, timeout=timeout - 35)
 
 
+def stop_process(proc, *, group=False):
+    """Give the sandbox time to remove its container before forcing the group down."""
+    if proc.poll() is not None:
+        return
+    with suppress(ProcessLookupError):
+        if group:
+            os.killpg(proc.pid, signal.SIGTERM)
+        else:
+            proc.terminate()
+    try:
+        proc.wait(timeout=1 if group else 35)
+    except subprocess.TimeoutExpired:
+        with suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+
+
 def bounded_run(cmd, *, timeout, tail_size, reply=None, limit=0, **options):
     """Stream a bounded binary reply to disk and keep a fixed diagnostic tail."""
     deadline = time.monotonic() + timeout
     tail = bytearray()
     stderr = subprocess.PIPE if reply is not None else subprocess.STDOUT
     with (
-        subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=stderr, **options) as proc,
+        subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=stderr,
+            start_new_session=True,
+            **options,
+        ) as proc,
         selectors.DefaultSelector() as streams,
     ):
         try:
@@ -187,5 +211,4 @@ def bounded_run(cmd, *, timeout, tail_size, reply=None, limit=0, **options):
                 raise ValueError("isolated reply exceeds size limit")
             return code, bytes(tail)
         finally:
-            if proc.poll() is None:
-                proc.kill()
+            stop_process(proc)
