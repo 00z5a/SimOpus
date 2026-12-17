@@ -16,7 +16,14 @@ The daemon accepts any branch or tag of the configured source repository.
 It checks that a full commit ID is reachable from the specified ref.
 Commits found only on a fork or a pull request ref cannot be collected.
 Review which branches can run code and who can download the resulting
-artifacts. Collection manifests include site, node and job identifiers.
+artifacts.
+
+A published result contains the verified PerfDB files and a manifest with
+the source revision, input identity, software and hardware versions, workflow
+origin when present, and checksums. Each task and merge input identifies its
+site by alias and its attempt by ID. The manifest omits the compute node,
+scheduler job ID and host log paths. On the daemon host, run
+`simopus-collection-daemon status REQUEST --json` to look up the placement.
 
 Runner labels select machines. Anyone who can run a workflow targeting a
 label can use the corresponding socket. A public repository relies on the

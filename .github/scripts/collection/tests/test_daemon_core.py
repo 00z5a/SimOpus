@@ -40,11 +40,11 @@ def test_request_runs_from_admission_to_delivery(station, tmp_path):
     assert digest(path) == entry["digest"] == digest(sealed)
     manifest = json.loads(daemon.handler.result("r1", "manifest.json")[0].read_bytes())
     [source] = manifest["tasks"]
-    assert (source["task"], source["attempt"], source["site"], source["job"]) == (
+    assert not {"node", "job"} & source.keys()
+    assert (source["task"], source["attempt"], source["site"]) == (
         "gemm",
         task["attempt"],
         "test",
-        task["attempt"],
     )
     with pytest.raises(ValueError):
         daemon.handler.result("r1", "../scheduler.sqlite")

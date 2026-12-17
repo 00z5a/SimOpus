@@ -235,10 +235,19 @@ def rows_of(database, query):
 # -- what is delivered -----------------------------------------------------
 
 
-def test_single_task_is_delivered_as_accepted_with_its_origin(station, sock, tmp_path):
+def test_single_task_is_delivered_as_accepted_with_its_origin(
+    station, sock, tmp_path, monkeypatch
+):
     start, site, rev, _ = station
     daemon = start(socket=sock)
-    status = complete(daemon, {"test": site}, node="node1")
+
+    def placed(client, action, payload, reply):
+        if action in ("observe", "resume") and reply.get("state") == "SEALED":
+            return reply | {"host": "private-worker-07"}
+        return reply
+
+    with site_calls(monkeypatch, answer=placed):
+        status = complete(daemon, {"test": site}, node="node1")
     assert status["status"] == "READY"
     attempt = task(daemon)["attempt"]
     out = tmp_path / "out"
@@ -263,20 +272,18 @@ def test_single_task_is_delivered_as_accepted_with_its_origin(station, sock, tmp
             size=sealed.stat().st_size,
         )
     ]
-    # Which attempt, site, node and job produced which original runs. A site
-    # that knows where its worker ran says so, else the requested node stands.
-    placed = Site(site).folder(attempt) / "host.json"
-    node = read(placed) if placed.exists() else "node1"
+    [private] = status["tasks"]
+    assert private["node"] == "private-worker-07" and private["job"] == attempt
+    assert private["node"] not in json.dumps(delivered)
+    assert "node1" not in json.dumps(delivered)
     [origin] = delivered["tasks"]
+    assert not {"node", "job"} & origin.keys()
     assert {
-        key: origin[key]
-        for key in ("task", "attempt", "site", "node", "job", "digest", "runs")
+        key: origin[key] for key in ("task", "attempt", "site", "digest", "runs")
     } == dict(
         task="gemm",
         attempt=attempt,
         site="test",
-        node=node,
-        job=attempt,
         digest=digest(sealed),
         runs=[1],
     )
@@ -361,6 +368,8 @@ def test_several_tasks_are_merged_by_the_isolated_merger(
     ]
     gemm, prompts = task(daemon), task(daemon, name="prompts")
     assert "parent" not in delivered["merge"]
+    for item in delivered["tasks"] + delivered["merge"]["inputs"]:
+        assert not {"node", "job"} & item.keys()
     for item in delivered["merge"]["inputs"]:
         assert not {"lane", "control", "checkpoint"} & item.keys()
         for key in ("revision", "ref", "tip"):

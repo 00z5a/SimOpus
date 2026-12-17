@@ -28,6 +28,14 @@ log = logging.getLogger("simopus_collection_daemon")
 RETRY_CAP = 600
 
 
+def provenance(accepted):
+    """Publish the same fields for each task and each input to a merge."""
+    result = {k: accepted[k] for k in ("digest", "size", "runs", "attempt", "site")}
+    if "facts" in accepted:
+        result["facts"] = accepted["facts"]
+    return result
+
+
 class Aggregator:
     def __init__(self, cfg, store, paths, restore):
         self.cfg = cfg
@@ -109,20 +117,14 @@ class Aggregator:
 
     def leaf(self, request, task):
         """One merge input, in the form the existing merge wrapper checks."""
-        resolved, accepted = request["resolved"], task["accepted"]
-        leaf = {k: accepted[k] for k in ("digest", "size", "runs", "attempt")}
-        if "facts" in accepted:
-            leaf["facts"] = accepted["facts"]
-        return leaf | dict(
+        resolved = request["resolved"]
+        return provenance(task["accepted"]) | dict(
             request=request["id"],
             part=task["name"],
             bundle=resolved["bundle"],
             wheel=resolved.get("wheel"),
             ref=resolved["ref"],
             tip=resolved["tip"],
-            site=accepted["site"],
-            node=accepted["node"],
-            job=accepted["job"],
             models=resolved.get("models", {}),
             plan=task["spec"]["digest"],
             **{
@@ -245,13 +247,12 @@ class Aggregator:
             input=resolved.get("profile") or resolved["input"],
             databases=databases,
             note=note,
-            # Which task, attempt, site, node and job produced which original runs.
             tasks=[
                 dict(
                     task=task["name"],
                     gpus=task["gpus"],
                     plan=task["spec"]["digest"],
-                    **task["accepted"],
+                    **provenance(task["accepted"]),
                 )
                 for task in tasks
             ],
