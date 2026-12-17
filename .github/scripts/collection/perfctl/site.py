@@ -6,7 +6,6 @@ import os
 import re
 import shutil
 import socket
-import stat
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -22,7 +21,18 @@ from .batch import (
     validate_capacity,
 )
 from .build import IMAGE, describe_bundle, inspect_bundle
-from .common import digest, encode, name, publish, read, require, sha, sync
+from .common import (
+    InvalidReceipt,
+    has_receipt,
+    digest,
+    encode,
+    name,
+    publish,
+    read,
+    require,
+    sha,
+    sync,
+)
 from .delivery import BundleTransferError, header, install, send, ssh
 from .models import identities, verify_models
 from .worker import approved_image, check_rocm_devices, container_options, execute
@@ -41,15 +51,14 @@ DIRECT_ENV = (
 )
 
 
-def has_receipt(path, *, directory=False):
-    """Only a missing entry proves absence. An unreadable or linked fence cannot."""
+def scratch_report(scratch):
     try:
-        mode = path.lstat().st_mode
-    except FileNotFoundError:
-        return False
-    if not (stat.S_ISDIR(mode) if directory else stat.S_ISREG(mode)):
-        raise OSError("invalid site receipt")
-    return True
+        return has_receipt(scratch / "collector.json") or has_receipt(
+            scratch / "result.json"
+        )
+    except InvalidReceipt:
+        # Recovery under the worker lock will record a permanent failure.
+        return True
 
 
 def check_site_options(config):
@@ -470,8 +479,7 @@ class Site:
                     "perfdb.sqlite",
                 )
             )
-            or has_receipt(scratch / "collector.json")
-            or has_receipt(scratch / "result.json")
+            or scratch_report(scratch)
         ):
             # The CLI report may still be in allocation scratch when first
             # observed. Fence that observation before replying to the daemon.

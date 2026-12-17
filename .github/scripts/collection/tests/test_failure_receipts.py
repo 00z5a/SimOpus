@@ -133,8 +133,9 @@ def test_worker_rejects_linked_collector_outputs(
         return 0
 
     monkeypatch.setattr(worker, "collect", collect)
-    with pytest.raises(OSError, match="invalid worker receipt"):
-        site.work(aid)
+    receipt = site.work(aid)
+    assert receipt["state"] == "FAILED" and not receipt["retryable"]
+    assert output in receipt["reason"]
     assert not (site.folder(aid) / "perfdb.sqlite").exists()
     assert outside.read_text() == "unrelated data"
 
@@ -155,7 +156,9 @@ def test_recovery_rejects_linked_scratch_files(
     else:
         (folder / "staged.json").write_text(json.dumps({"attempt": aid}))
     monkeypatch.setattr(worker, "collect", lambda *args: pytest.fail("second launch"))
-    assert site.recover(intent)["state"] == "STAGED"
+    receipt = site.recover(intent)
+    assert receipt["state"] == "FAILED" and not receipt["retryable"]
+    assert output in receipt["reason"]
     assert not (folder / "perfdb.sqlite").exists()
     assert not (folder / "collected.json").exists()
     assert not (folder / "copy.json").exists()

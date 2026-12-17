@@ -15,7 +15,16 @@ from pathlib import Path
 
 from .batch import cpu_set, host_cpu_count, rocm_device_count
 from .build import IMAGE, environment, inspect_bundle
-from .common import digest, name, publish, read, require, sync
+from .common import (
+    InvalidReceipt,
+    has_receipt,
+    digest,
+    name,
+    publish,
+    read,
+    require,
+    sync,
+)
 from .models import fingerprint, inputs, verify_models
 
 CONTAINER_ROOT = Path("/perfctl/bundle")
@@ -142,7 +151,7 @@ def database(path):
     # SQLite may open sidecars even for a read-only handle. These can come
     # from the writable scratch directory of the code under test.
     for suffix in ("-wal", "-shm", "-journal"):
-        receipt_exists(path.with_name(path.name + suffix))
+        has_receipt(path.with_name(path.name + suffix))
     con = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
     con.execute("PRAGMA trusted_schema=OFF")
     return closing(con)
@@ -454,22 +463,11 @@ def save_stderr(work, dest):
         pass
 
 
-def receipt_exists(path):
-    try:
-        mode = path.lstat().st_mode
-    except FileNotFoundError:
-        return False
-    if not stat.S_ISREG(mode):
-        raise OSError("invalid worker receipt")
-    return True
-
-
 def needs_model_check(dest, work):
     """Select the recovery allocation without reading or hashing the replica."""
     return (
-        receipt_exists(dest / "collector.json")
-        or receipt_exists(work / "collector.json")
-    ) and not receipt_exists(dest / "models-verified.json")
+        has_receipt(dest / "collector.json") or has_receipt(work / "collector.json")
+    ) and not has_receipt(dest / "models-verified.json")
 
 
 def successful_report(result):
@@ -491,11 +489,11 @@ def successful_report(result):
 def collector_receipt(dest, work, intent):
     """Recover only an explicit success report with its pre-collection proof."""
     path = dest / "collector.json"
-    if not receipt_exists(path):
+    if not has_receipt(path):
         path = work / "collector.json"
-        if not receipt_exists(path):
+        if not has_receipt(path):
             require(
-                not receipt_exists(dest / "models-verified.json"),
+                not has_receipt(dest / "models-verified.json"),
                 "missing verified collector receipt",
             )
             return None
@@ -515,7 +513,7 @@ def collector_receipt(dest, work, intent):
         ),
         "invalid collector receipt",
     )
-    if receipt_exists(dest / "models.json"):
+    if has_receipt(dest / "models.json"):
         require(
             record["model_proof"] == read(dest / "models.json"),
             "collector proof differs from admission",
@@ -525,7 +523,18 @@ def collector_receipt(dest, work, intent):
     return record
 
 
-def execute(
+def execute(root, scratch, dest, intent, **options):
+    try:
+        return _execute(root, scratch, dest, intent, **options)
+    except InvalidReceipt as exc:
+        failure = dict(
+            state="FAILED", attempt=intent["attempt"], retryable=False, reason=str(exc)
+        )
+        publish(Path(dest) / "failed.json", failure)
+        return failure
+
+
+def _execute(
     root,
     scratch,
     dest,
@@ -585,6 +594,9 @@ def execute(
     path = dest / "perfdb.sqlite"
     collected = dest / "collected.json"
     cache = Path(site["root"]) / "verified-models" if "root" in site else None
+    if resume_only:
+        has_receipt(work / "collector.json")
+        has_receipt(work / "result.json")
     receipt = collector_receipt(dest, work, intent) if meta.get("models") else None
     result = receipt["result"] if receipt else None
     if not collected.exists() or not path.exists():
@@ -595,7 +607,7 @@ def execute(
             result = record.get("result")
         if not receipt and collected.exists():
             result = read(collected)
-        if not result and not receipt_exists(work / "result.json"):
+        if not result and not has_receipt(work / "result.json"):
             if (
                 resume_only
                 or transfer.exists()
@@ -679,7 +691,7 @@ def execute(
                 return failure
             # The container has exited, but it could replace its output files
             # while it had the scratch mount. Only read regular files here.
-            if not receipt_exists(work / "stdout"):
+            if not has_receipt(work / "stdout"):
                 return fail("missing CLI result")
             try:
                 with (work / "stdout").open("rb") as stream:
@@ -711,7 +723,7 @@ def execute(
                     fallback = work / "collector.json"
                 else:
                     fallback = work / "result.json"
-                receipt_exists(fallback)
+                has_receipt(fallback)
                 publish(fallback, receipt or result)
                 raise
         result = result or read(work / "result.json")
@@ -720,8 +732,8 @@ def execute(
         if not path.exists():
             # SQLite backup includes any committed WAL pages after the CLI closes.
             snapshot = work / "snapshot.sqlite"
-            if not receipt_exists(snapshot):
-                if not receipt_exists(work / "perfdb.sqlite"):
+            if not has_receipt(snapshot):
+                if not has_receipt(work / "perfdb.sqlite"):
                     return {"state": "STAGED", "reason": "missing measurement copy"}
                 with tempfile.TemporaryDirectory(dir=work) as tmp:
                     backup = Path(tmp) / "backup.sqlite"

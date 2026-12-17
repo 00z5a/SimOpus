@@ -5,9 +5,25 @@ import io
 import json
 import os
 import re
+import stat
 import shutil
 import tempfile
 from pathlib import Path
+
+
+class InvalidReceipt(OSError):
+    """A file of the wrong type cannot be repaired by retrying a read."""
+
+
+def has_receipt(path, *, directory=False):
+    """Only a missing entry proves absence. An unreadable or linked fence cannot."""
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return False
+    if not (stat.S_ISDIR(mode) if directory else stat.S_ISREG(mode)):
+        raise InvalidReceipt(f"invalid receipt type: {path.name}")
+    return True
 
 
 def require(ok, reason):

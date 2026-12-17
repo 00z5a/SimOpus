@@ -1098,3 +1098,45 @@ def test_long_site_period_spaces_checks_but_not_a_new_intent(station, monkeypatc
     daemon = start(sites=slow)
     daemon.round()
     assert daemon.handler.status("r1")["status"] == "READY"
+
+
+@pytest.mark.parametrize("bad_type", ["link", "directory", "fifo"])
+def test_malformed_snapshot_ends_in_operator_attention(station, tmp_path, bad_type):
+    start, site, *_ = station
+    daemon = start()
+    daemon.handler.submit(TINY | {"request": "r1"})
+    daemon.round()
+    aid = task(daemon)["attempt"]
+    folder = Site(site).folder(aid)
+    work = Path(site["scratch"]) / aid
+    work.mkdir(parents=True)
+    (work / "perfdb.sqlite").touch()
+    publish(
+        folder / "transfer",
+        {
+            "result": {
+                "runs": [{"run_id": 1, "status": "completed"}],
+                "status": "collection_complete",
+                "invocation_id": 1,
+            }
+        },
+    )
+    snapshot = work / "snapshot.sqlite"
+    if bad_type == "link":
+        snapshot.symlink_to(tmp_path / "unrelated")
+    elif bad_type == "directory":
+        snapshot.mkdir()
+    else:
+        os.mkfifo(snapshot)
+    for _ in range(3):
+        daemon.round()
+    result = task(daemon)
+    assert (result["status"], result["attempts"], result["remaining"]) == (
+        "NEEDS_ATTENTION",
+        1,
+        1,
+    )
+    assert "snapshot.sqlite" in result["reason"]
+    assert daemon.handler.status("r1")["status"] == "NEEDS_ATTENTION"
+    assert read(folder / "failed.json")["retryable"] is False
+    assert (work / "perfdb.sqlite").exists()
