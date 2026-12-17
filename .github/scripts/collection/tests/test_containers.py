@@ -52,7 +52,7 @@ esac
         tmp_path, tmp_path, dict(image=IMAGE, runtime="docker"), ["-m", "simopus"]
     )
     assert any(x.startswith("--name=") for x in cmd)
-    assert worker.collect(cmd, env, tmp_path, tmp_path, True) != 0
+    assert worker.collect(cmd, env, tmp_path, tmp_path, 30) != 0
     assert (tmp_path / "removed").exists() and not (tmp_path / "alive").exists()
 
 
@@ -80,3 +80,62 @@ def test_sandbox_disposes_of_its_root_and_expires_inside_the_container(
     assert 0 < int(cmd[cmd.index("KILL") + 1]) < kwargs["timeout"] < 300
     assert cleanup == ["docker", "rm", "--force", cmd[2].split("=", 1)[1]]
     assert role in cmd and Path(cmd[-1]).name == "builder.json"
+
+
+@pytest.mark.parametrize("args", [["-m", "simopus"], ["bridge.py"]])
+def test_direct_limits_are_applied_to_both_steps(tmp_path, args):
+    limits = dict(cpus=3, pids=128, memory="6g", tmpfs="2g")
+    meta = dict(
+        image=IMAGE,
+        backend="direct",
+        runtime="docker",
+        limits=limits,
+        devices=["/dev/kfd", "/dev/dri/renderD128"],
+    )
+    cmd, _ = worker.command(tmp_path, tmp_path / "work", meta, args)
+    assert {
+        "--read-only",
+        "--pids-limit=128",
+        "--cpus=3",
+        "--memory=6g",
+        "--tmpfs=/tmp:rw,exec,nosuid,nodev,size=2g,mode=1777",
+    } <= set(cmd)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"minutes": 0},
+        {"minutes": True},
+        {"limits": {"cpus": False}},
+        {"limits": {"memory": "0"}},
+        {"limits": {"tmpfs": "1g,dev"}},
+        {"limits": {"pids": -1}},
+        {"limits": {"unused": 1}},
+    ],
+)
+def test_direct_limit_policy_fails_closed(bad):
+    with pytest.raises(ValueError):
+        worker.container_options(dict(backend="direct", **bad), measuring=True)
+
+
+def test_direct_wall_time_removes_an_unresponsive_container(tmp_path, monkeypatch):
+    runtime = tmp_path / "docker"
+    runtime.write_text("""#!/bin/sh
+set -eu
+if [ "$1" = rm ]; then
+    test "$2" = --force
+    echo "$3" > "$RUNTIME/removed"
+    exit 0
+fi
+trap '' TERM
+sleep 5
+""")
+    runtime.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("RUNTIME", str(tmp_path))
+    cmd, env = worker.command(
+        tmp_path, tmp_path, dict(image=IMAGE, runtime="docker"), ["-m", "simopus"]
+    )
+    assert worker.collect(cmd, env, tmp_path, tmp_path, seconds=0.1) == 124
+    assert (tmp_path / "removed").read_text().strip() == cmd[2].split("=", 1)[1]

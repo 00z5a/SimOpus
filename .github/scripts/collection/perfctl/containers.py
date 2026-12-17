@@ -56,6 +56,47 @@ def managed(cmd, env=None):
             )
 
 
+def resource_limits(settings, *, batch=False):
+    """Slurm enforces CPUs and memory in the inherited allocation cgroup."""
+    limits = settings.get("limits", {})
+    require(
+        isinstance(limits, dict)
+        and limits.keys() <= {"tmpfs", "pids", "cpus", "memory"},
+        "invalid container limits",
+    )
+    options = ["--read-only"]
+    if settings.get("runtime") == "podman":
+        options.append("--read-only-tmpfs=false")
+
+    def size(key, default):
+        value = limits.get(key, default)
+        require(
+            isinstance(value, str) and re.fullmatch("[1-9][0-9]*[kmgKMG]", value),
+            f"invalid {key} limit",
+        )
+        return value
+
+    options.append(
+        f"--tmpfs=/tmp:rw,exec,nosuid,nodev,size={size('tmpfs', '12g')},mode=1777"
+    )
+    if batch:
+        require(limits.keys() <= {"tmpfs"}, "use scheduler limits for batch jobs")
+        return options
+    cpus, pids = limits.get("cpus", 8), limits.get("pids", 1024)
+    require(
+        type(cpus) is int and cpus > 0 and type(pids) is int and pids > 0,
+        "invalid CPU or process limit",
+    )
+    memory = size("memory", "32g")
+    return [
+        *options,
+        f"--cpus={cpus}",
+        f"--memory={memory}",
+        f"--memory-swap={memory}",
+        f"--pids-limit={pids}",
+    ]
+
+
 def sandbox(settings, role):
     """Example offline Docker command for isolation.builder and isolation.merger."""
     image = settings["image"]
@@ -75,11 +116,7 @@ def sandbox(settings, role):
         "--network=none",
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
-        "--read-only",
-        "--cpus=8",
-        "--memory=32g",
-        "--pids-limit=1024",
-        "--tmpfs=/tmp:rw,exec,nosuid,nodev,size=12g,mode=1777",
+        *resource_limits(settings),
         "--user",
         f"{os.getuid()}:{os.getgid()}",
         "-v",

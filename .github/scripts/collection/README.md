@@ -66,8 +66,12 @@ to false and supplies a single GPU, Docker and an absolute `idle_check`
 executable. It receives the device paths and exits 0 for idle, 1 for busy,
 or another code on failure. For Slurm, configure `account`, `partition`,
 optional `reservation`, `minutes`, `mem` and `cpus_per_task`. Enable
-`scontrol_status` when accounting omits completed jobs. Apply resource limits
-and a read-only root to site containers and mount only approved inputs,
+`scontrol_status` when accounting omits completed jobs. Set `limits.tmpfs` for the writable temporary directory on the read-only
+root. Direct sites and Docker sandboxes also accept `limits.cpus`,
+`limits.memory` and `limits.pids`. Defaults are 8 CPUs, 32 GiB and 1024
+processes with a 12 GiB tmpfs. Direct `minutes` defaults to 15 and limits
+each worker step. Use scheduler CPU and memory limits on batch sites.
+Mount only approved inputs,
 the attempt workspace and the devices assigned to the measurement.
 
 ## Workflows and environment

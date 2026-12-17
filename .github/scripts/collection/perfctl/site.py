@@ -572,6 +572,8 @@ class Site:
                     "backend": self.backend,
                     "images": self.config.get("images", []),
                     "runtime": self.verification_runtime(),
+                    "limits": self.config.get("limits", {}),
+                    "minutes": self.config.get("minutes", 15),
                     "shm_size": self.config.get("shm_size", "8g"),
                     "python_overlay": self.config.get("python_overlay"),
                     # The host may still need to verify the original replica.

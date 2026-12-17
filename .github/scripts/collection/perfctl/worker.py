@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -25,7 +26,7 @@ from .common import (
     require,
     sync,
 )
-from .containers import identity, managed
+from .containers import identity, managed, resource_limits
 from .models import fingerprint, inputs, verify_models
 
 CONTAINER_ROOT = Path("/perfctl/bundle")
@@ -211,6 +212,14 @@ def validate(path, meta, job, spec, result):
     return plan, fingerprint([list(row[1:]) for row in stacks])
 
 
+def wall_time(site):
+    if site.get("backend") != "direct":
+        return None
+    minutes = site.get("minutes", 15)
+    require(type(minutes) is int and 0 < minutes <= 10080, "invalid direct minutes")
+    return 60 * minutes
+
+
 def container_options(settings, *, measuring):
     """Validate the site's runtime policy on both sides of queue admission."""
     runtime = settings.get("runtime", "podman")
@@ -223,7 +232,10 @@ def container_options(settings, *, measuring):
         ),
         "inherit_slurm_cgroup requires Slurm and Podman",
     )
-    options = []
+    wall_time(settings)
+    options = resource_limits(
+        dict(settings, runtime=runtime), batch=settings.get("backend") == "slurm"
+    )
     size = settings.get("shm_size", "8g")
     if size is not None:
         require(
@@ -424,27 +436,35 @@ def command(root, work, meta, args):
     return cmd, host_env
 
 
-def collect(cmd, env, work, dest, direct):
+def collect(cmd, env, work, dest, seconds):
+    deadline = time.monotonic() + seconds if seconds is not None else None
     with (work / "stdout").open("wb") as out, (work / "stderr").open("wb") as err:
         with (
             subprocess.Popen(
-                cmd, cwd=work, env=env, stdout=out, stderr=err, start_new_session=direct
+                cmd,
+                cwd=work,
+                env=env,
+                stdout=out,
+                stderr=err,
+                start_new_session=deadline is not None,
             ) as proc,
             managed(cmd, env),
         ):
-            if not direct:
+            if deadline is None:
                 return proc.wait()
             while proc.poll() is None:
-                if (dest / "cancel.json").exists():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or (dest / "cancel.json").exists():
                     # Stop the client first so it cannot race the final forced removal.
                     os.killpg(proc.pid, signal.SIGTERM)
                     try:
-                        return proc.wait(timeout=1) or 1
+                        proc.wait(timeout=1)
                     except subprocess.TimeoutExpired:
                         os.killpg(proc.pid, signal.SIGKILL)
-                        return proc.wait()
+                        proc.wait()
+                    return 124 if remaining <= 0 else 1
                 try:
-                    return proc.wait(timeout=1)
+                    return proc.wait(timeout=min(remaining, 1))
                 except subprocess.TimeoutExpired:
                     continue
             return proc.returncode
@@ -572,6 +592,8 @@ def _execute(
     meta["backend"] = site.get("backend")
     direct = meta["backend"] == "direct"
     meta["runtime"] = site.get("runtime", "podman")
+    meta["limits"] = site.get("limits", {})
+    meta["minutes"] = site.get("minutes", 15)
     meta["inherit_slurm_cgroup"] = site.get("inherit_slurm_cgroup", False)
     # Use only reviewed site settings for engine overrides and supplementary groups.
     meta["engine_env"] = site.get("engine_env", {})
@@ -676,7 +698,7 @@ def _execute(
                 )
             shutil.copyfile(root / "perfdb.sqlite", work / "perfdb.sqlite")
             try:
-                code = collect(cmd, env, work, dest, direct)
+                code = collect(cmd, env, work, dest, wall_time(site))
             except OSError:
                 return fail("collector runtime unavailable", retryable=False)
             # numactl can fail with status 1 before Podman starts. Only the
@@ -687,7 +709,11 @@ def _execute(
                 save_stderr(work, dest)
                 return failure
             if code:
-                if meta["image"] and code in (125, 126, 127):
+                if direct and code == 124:
+                    failure = fail(
+                        "direct collection time limit exceeded", retryable=False
+                    )
+                elif meta["image"] and code in (125, 126, 127):
                     failure = fail(
                         "container launch failed, inspect site runtime", retryable=False
                     )
@@ -811,7 +837,12 @@ def _execute(
         cmd, env = command(root, folder, meta, args)
         with managed(cmd, env):
             proc = subprocess.run(
-                cmd, cwd=folder, env=env, capture_output=True, check=False
+                cmd,
+                cwd=folder,
+                env=env,
+                capture_output=True,
+                check=False,
+                timeout=wall_time(site),
             )
         if proc.returncode:
             (dest / "coverage.log").write_bytes(proc.stdout + proc.stderr)
