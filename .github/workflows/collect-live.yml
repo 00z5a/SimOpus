@@ -5,10 +5,36 @@ on:
 permissions:
   contents: read
 jobs:
-  measure:
-    uses: ./.github/workflows/collect.yml
-    with:
-      config: .github/scripts/collection/gemm.yaml
-      simopus_revision: 'c490ffb5f349370d10d5d422497d58affc044119'
-      simopus_ref: ci/collection-daemon
-      retries: '0'
+  isolation:
+    runs-on: [collect-short]
+    timeout-minutes: 3
+    steps:
+      - name: Check the job boundary and leave a disposable marker
+        run: |
+          set -euo pipefail
+          python3 -IB - <<'PYTHON'
+          import glob, os
+          from pathlib import Path
+          flags = dict(line.split(':',1) for line in Path('/proc/self/status').read_text().splitlines() if ':' in line)
+          assert os.getuid() != 0 and os.statvfs('/').f_flag & os.ST_RDONLY
+          assert int(flags['NoNewPrivs']) == 1 and int(flags['CapEff'],16) == int(flags['CapBnd'],16) == 0
+          for name in ('/var/run/docker.sock','/run/docker.sock','/run/podman/podman.sock','/root/.ssh','/runner/.credentials','/runner/.credentials_rsaparams','/dev/kfd'):
+              assert not os.path.lexists(name)
+          assert not (Path.home()/'.ssh').exists() and not glob.glob('/data/*') and not glob.glob('/dev/dri/render*')
+          client = Path('/client/simopus-collection-daemon')
+          assert client.is_file() and not os.access(client,os.W_OK)
+          sock = Path(os.environ['SIMOPUS_COLLECTION_SOCKET'])
+          assert sock.is_socket() and list(sock.parent.iterdir()) == [sock]
+          assert not os.access(sock.parent,os.W_OK)
+          print('No capabilities, privilege escalation, registration keys, host data, GPU, or runtime socket. Client and socket directory are read-only.')
+          PYTHON
+          test ! -e /tmp/collection-job-marker
+          touch /tmp/collection-job-marker
+          simopus-collection-daemon status >/dev/null
+  fresh:
+    needs: isolation
+    runs-on: [collect-short]
+    timeout-minutes: 3
+    steps:
+      - name: Verify that the previous job left no writable state
+        run: test ! -e /tmp/collection-job-marker
