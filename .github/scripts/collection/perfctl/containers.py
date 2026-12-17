@@ -61,6 +61,7 @@ def managed(cmd, env=None):
                 env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
                 timeout=30,
                 check=True,
             )

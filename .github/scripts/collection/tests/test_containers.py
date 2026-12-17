@@ -275,3 +275,23 @@ def test_sandbox_and_worker_share_one_container_policy(tmp_path, monkeypatch):
             "--user",
         ]
         assert cmd[10] == f"{os.getuid()}:{os.getgid()}"
+
+
+def test_cleanup_captures_runtime_diagnostics_even_after_auto_removal(
+    tmp_path, monkeypatch, capfd
+):
+    from perfctl.containers import managed, run_options
+
+    runtime = tmp_path / "docker"
+    runtime.write_text('#!/bin/sh\necho "No such container" >&2\nexit "$RESULT"\n')
+    runtime.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    cmd = ["docker", "run", *run_options("verify")]
+    monkeypatch.setenv("RESULT", "0")
+    with managed(cmd):
+        pass
+    assert capfd.readouterr().err == ""
+    monkeypatch.setenv("RESULT", "1")
+    with pytest.raises(subprocess.CalledProcessError) as error, managed(cmd):
+        pass
+    assert error.value.stderr == b"No such container\n"
