@@ -55,3 +55,16 @@ def test_installed_site_refuses_the_offline_scheduler(tmp_path):
         [command, "site", "prime-models", settings], text=True, capture_output=True
     )
     assert result.returncode != 0 and "unknown scheduler" in result.stderr
+
+
+def test_installation_notes_explain_socket_and_ref_trust():
+    notes = (Path(__file__).resolve().parents[1] / "README.md").read_text()
+    for phrase in (
+        "every request",
+        "advisory",
+        "branch or tag",
+        "fork",
+        "pull request",
+        "approval",
+    ):
+        assert phrase in " ".join(notes.split())
