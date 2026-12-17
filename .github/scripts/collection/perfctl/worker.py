@@ -200,6 +200,7 @@ def validate(path, meta, job, spec, result):
             "invocation provenance mismatch",
         )
         plan = json.loads(text)
+        require(isinstance(plan, dict), "invocation.plan must be a JSON object")
         used = inputs(plan.get("launch", {}))
         expected = meta.get("model_paths", {})
         if "draft" not in used and spec["gpus"] == 0:
@@ -555,7 +556,10 @@ def receipt_bytes(path):
 
 
 def receipt_json(path):
-    return json.loads(receipt_bytes(path))
+    try:
+        return json.loads(receipt_bytes(path))
+    except (ValueError, RecursionError) as exc:
+        raise InvalidReceipt(f"invalid JSON in {path.name}") from exc
 
 
 def copy_database(source, target, remaining):
@@ -660,15 +664,34 @@ def collector_receipt(dest, work, intent):
     return record
 
 
+# Extended result codes keep the primary SQLite cause in the low byte.
+STORAGE_ERRORS = {
+    sqlite3.SQLITE_BUSY,
+    sqlite3.SQLITE_LOCKED,
+    sqlite3.SQLITE_IOERR,
+    sqlite3.SQLITE_CANTOPEN,
+    sqlite3.SQLITE_NOMEM,
+    sqlite3.SQLITE_FULL,
+    sqlite3.SQLITE_READONLY,
+    sqlite3.SQLITE_PROTOCOL,
+}
+
+
 def execute(root, scratch, dest, intent, **options):
     try:
         return _execute(root, scratch, dest, intent, **options)
     except InvalidReceipt as exc:
-        failure = dict(
-            state="FAILED", attempt=intent["attempt"], retryable=False, reason=str(exc)
-        )
-        publish(Path(dest) / "failed.json", failure)
-        return failure
+        reason = str(exc)
+    except (sqlite3.Error, MemoryError) as exc:
+        code = getattr(exc, "sqlite_errorcode", None)
+        if code is None or code & 255 in STORAGE_ERRORS:
+            return {"state": "STAGED", "reason": "SQLite verification unavailable"}
+        reason = f"invalid PerfDB database: {exc}"
+    failure = dict(
+        state="FAILED", attempt=intent["attempt"], retryable=False, reason=reason
+    )
+    publish(Path(dest) / "failed.json", failure)
+    return failure
 
 
 def _execute(
@@ -734,9 +757,13 @@ def _execute(
     collected = dest / "collected.json"
     cache = Path(site["root"]) / "verified-models" if "root" in site else None
     if resume_only:
-        has_receipt(work / "collector.json")
+        if has_receipt(work / "collector.json") and not meta.get("models"):
+            raise InvalidReceipt("unexpected collector.json without model inputs")
         has_receipt(work / "result.json")
-    receipt = collector_receipt(dest, work, intent) if meta.get("models") else None
+    try:
+        receipt = collector_receipt(dest, work, intent) if meta.get("models") else None
+    except ValueError as exc:
+        raise InvalidReceipt(f"invalid collector.json: {exc}") from exc
     result = receipt["result"] if receipt else None
     if not collected.exists() or not path.exists():
         record = read(transfer) if transfer.exists() else {}
@@ -857,7 +884,7 @@ def _execute(
                 result = json.loads(report_line(work / "stdout"))
                 require(successful_report(result), "invalid CLI result")
             except ValueError:
-                return fail("invalid CLI result")
+                return fail("invalid CLI result", retryable=False)
             # The CLI succeeded. Fence scheduler failures before SQLite backup
             # or the potentially long second pass over the model tree.
             if verified:
@@ -882,7 +909,10 @@ def _execute(
                 has_receipt(fallback)
                 publish(fallback, receipt or result)
                 raise
-        result = result or receipt_json(work / "result.json")
+        if not result:
+            result = receipt_json(work / "result.json")
+            if not successful_report(result):
+                raise InvalidReceipt("invalid collector report in result.json")
         if not receipt and not transfer.exists():
             publish(transfer, {"result": result})
         if not path.exists():
@@ -928,12 +958,8 @@ def _execute(
     result = read(collected)
     try:
         plan, stack = validate(path, meta, job, spec, result)
-    except sqlite3.OperationalError:
-        # A temporary lock or storage error says nothing about row coverage.
-        # Preserve the staged bytes and let a later recovery retry the read.
-        return {"state": "STAGED", "reason": "SQLite verification unavailable"}
-    except (ValueError, KeyError, TypeError, sqlite3.DatabaseError):
-        return fail("invocation, platform, run or input validation failed")
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
+        return fail(f"invalid PerfDB invocation or run: {exc}", retryable=False)
     # Verify a disposable copy. Keep captured bytes immutable even if a verifier writes.
 
     scratch.mkdir(parents=True, exist_ok=True)

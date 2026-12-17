@@ -1254,3 +1254,109 @@ def test_restart_after_transfer_marker_failure_and_loss_of_allocation_scratch(
     assert len(queue.calls("sbatch")) == 1 and queue.calls("scancel") == []
     assert queue.calls("sacct") == ["-X -n -P -o JobIDRaw,Comment,State -j 300"] * 2
     assert queue.calls("squeue") == [f"--noheader --name=pc-{aid} --format=%i|%k|%T"]
+
+
+@pytest.mark.parametrize(
+    ("damage", "reason"),
+    [
+        ("corrupt", "database"),
+        ("column", "column"),
+        ("plan", "invocation.plan"),
+        ("result.json", "result.json"),
+        ("collector.json", "collector.json"),
+    ],
+)
+def test_bad_collector_content_frees_the_site_without_retry(
+    station, lab, tmp_path, monkeypatch, damage, reason
+):
+    if damage == "collector.json":
+        from test_models import with_models
+
+        with_models(lab, tmp_path)
+    start, site, *_ = station
+    daemon = start()
+    daemon.handler.submit(TINY | {"request": "r1"})
+    daemon.round()
+    aid = task(daemon)["attempt"]
+    gate = Site(site)
+    work = Path(site["scratch"]) / aid
+    if damage.endswith(".json"):
+        work.mkdir(parents=True)
+        (work / damage).write_text("{")
+    else:
+        collect = worker.collect
+
+        def malformed(*args):
+            code = collect(*args)
+            path = work / "perfdb.sqlite"
+            if damage == "corrupt":
+                path.write_bytes(b"not a database" * 20)
+            else:
+                with closing(sqlite3.connect(path)) as db:
+                    db.execute(
+                        "alter table run drop column ended_at"
+                        if damage == "column"
+                        else "update invocation set plan='[]'"
+                    )
+                    db.commit()
+            return code
+
+        monkeypatch.setattr(worker, "collect", malformed)
+        gate.work(aid)
+    for _ in range(3):
+        daemon.round()
+    item = task(daemon)
+    assert (item["status"], item["attempts"], item["remaining"]) == (
+        "NEEDS_ATTENTION",
+        1,
+        1,
+    )
+    assert daemon.handler.status("r1")["status"] == "NEEDS_ATTENTION"
+    assert reason in item["reason"] and not live_attempts(daemon)
+    assert read(gate.folder(aid) / "failed.json")["retryable"] is False
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        sqlite3.SQLITE_BUSY,
+        sqlite3.SQLITE_LOCKED,
+        sqlite3.SQLITE_IOERR_READ,
+        sqlite3.SQLITE_CANTOPEN,
+        sqlite3.SQLITE_NOMEM,
+        None,
+    ],
+)
+def test_sqlite_storage_outage_recovers_without_remeasurement(
+    station, monkeypatch, code
+):
+    start, site, *_ = station
+    daemon = start()
+    daemon.handler.submit(TINY | {"request": "r1"})
+    daemon.round()
+    aid = task(daemon)["attempt"]
+    gate = Site(site)
+    connect = sqlite3.connect
+
+    def unavailable(path, *args, **kwargs):
+        if str(path).endswith("perfdb.sqlite?mode=ro"):
+            if code is None:
+                raise MemoryError
+            error = sqlite3.DatabaseError("temporary failure")
+            error.sqlite_errorcode = code
+            raise error
+        return connect(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, "connect", unavailable)
+        assert gate.work(aid)["state"] == "STAGED"
+        daemon.round()
+        daemon.round()
+        assert task(daemon)["status"] == "STAGED"
+        assert not (gate.folder(aid) / "failed.json").exists()
+    monkeypatch.setattr(
+        worker, "collect", lambda *a: pytest.fail("repeated measurement")
+    )
+    daemon.round()
+    assert daemon.handler.status("r1")["status"] == "READY"
+    assert task(daemon)["attempts"] == task(daemon)["remaining"] == 1
