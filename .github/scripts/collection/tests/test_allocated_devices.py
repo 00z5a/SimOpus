@@ -510,7 +510,11 @@ exit 125""",
     if mask is not None:
         env["SLURM_JOB_GPUS"] = mask
     result = subprocess.run(
-        [settings["worker"], aid], env=env, capture_output=True, timeout=10
+        [settings["worker"], aid],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        timeout=10,
     )
     folder = Site(settings).folder(aid)
     assert result.returncode and not read(folder / "failed.json")["retryable"]

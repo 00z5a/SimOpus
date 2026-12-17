@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -30,17 +31,9 @@ def native_site(lab, tmp_path, monkeypatch, backend):
     )
     settings.write_text(json.dumps(s))
     monkeypatch.chdir(Path(__file__).resolve().parents[1])
-    executable(
-        worker,
-        f"""
-unset SIMOPUS_COLLECTION_DEVICES
-if test -x {tmp_path}/allocated-devices; then
-    SIMOPUS_COLLECTION_DEVICES=$({tmp_path}/allocated-devices) || SIMOPUS_COLLECTION_DEVICES=
-    export SIMOPUS_COLLECTION_DEVICES
-fi
-exec {sys.executable} -m perfctl work {settings} "$1"
-""",
-    )
+    release = Path(__file__).resolve().parents[1]
+    shutil.copy2(release / "collection-worker.sh", worker)
+    (tmp_path / "current").symlink_to(release, target_is_directory=True)
     monkeypatch.setenv("PATH", str(tmp_path) + ":" + os.environ["PATH"])
     return cfg, s, rev
 
@@ -99,8 +92,16 @@ echo 441""",
     assert "--account=lab" in args
     assert "--exclusive" not in args
     assert "--gpus=1" in args
+    assert f"--chdir={tmp_path}" in args and "--export=NONE" in args
+    # Slurm executes a spooled copy. Its directory cannot locate the site.
+    spool = tmp_path / "spool"
+    spool.mkdir()
+    script = shutil.copy2(args.splitlines()[-2], spool)
     subprocess.run(
-        args.splitlines()[-2:], env={**os.environ, "SLURM_JOB_ID": "441"}, check=True
+        [script, a["attempt"]],
+        cwd=tmp_path,
+        env={"PATH": os.environ["PATH"], "SLURM_JOB_ID": "441"},
+        check=True,
     )
     assert read(folder / "complete.json")["state"] == "SEALED"
 
@@ -242,6 +243,7 @@ def test_failed_device_helper_reaches_worker_without_partial_output(
     Site(lab[1]).submit(intent)
     result = subprocess.run(
         [s["worker"], aid],
+        cwd=tmp_path,
         env=dict(
             os.environ, SLURM_JOB_ID="716", SIMOPUS_COLLECTION_DEVICES="/dev/stale"
         ),

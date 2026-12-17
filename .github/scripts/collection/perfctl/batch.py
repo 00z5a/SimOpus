@@ -2,6 +2,7 @@
 
 import re
 import subprocess
+from pathlib import Path
 
 from .common import name, require
 
@@ -325,7 +326,15 @@ def submit_batch(config, intent):
     flags = batch_options(config, intent)
     args = [config["worker"], intent["attempt"]]
     job = native(
-        ["sbatch", "--parsable", "--no-requeue", "--export=NONE", *flags, *args]
+        [
+            "sbatch",
+            "--parsable",
+            "--no-requeue",
+            "--export=NONE",
+            f"--chdir={Path(config['worker']).parent}",
+            *flags,
+            *args,
+        ]
     ).split(";")[0]
     require(job.isdecimal(), "invalid Slurm receipt")
     return job

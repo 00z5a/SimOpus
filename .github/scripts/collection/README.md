@@ -37,6 +37,13 @@ settings. The builder needs Git, uv, Hatchling and the wheel's dependencies
 available offline. Give tested code no credentials, network, service state,
 home directory or container runtime socket.
 
+For a site, link `current` to the release and place `site.json` and a link
+to `current/collection-worker.sh` together in the site directory. Use the
+absolute path to that link as `worker`. Slurm starts its spooled copy in this
+directory. Link `allocated-devices` there to `current/allocated-devices.py`
+for ROCm Slurm allocations. The launcher adds the site's trusted `bin`
+directory to the front of the worker's search path for runtime policy.
+
 A forced SSH command should accept only the configured gateway name and run
 `simopus-collection-daemon site serve site.json`. Set `backend` to `direct`
 or `slurm`, with absolute `root`, `scratch` and `worker` paths. Set `gpu`,
