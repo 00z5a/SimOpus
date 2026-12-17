@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from .batch import cpu_set, host_cpu_count, rocm_device_count
@@ -149,15 +149,34 @@ def binding_verified(work):
         return False
 
 
-def database(path):
-    require(path.is_file() and not path.is_symlink(), "expected a private SQLite file")
-    # SQLite may open sidecars even for a read-only handle. These can come
-    # from the writable scratch directory of the code under test.
-    for suffix in ("-wal", "-shm", "-journal"):
-        has_receipt(path.with_name(path.name + suffix))
-    con = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
-    con.execute("PRAGMA trusted_schema=OFF")
-    return closing(con)
+SQL_SECONDS = 30
+
+
+@contextmanager
+def database(path, *, sealed=True):
+    """Only the host's disposable copy may need to replay a WAL."""
+    require(has_receipt(path), "missing SQLite database")
+    uri = path.resolve().as_uri() + "?mode=ro" + ("&immutable=1" if sealed else "")
+    with closing(sqlite3.connect(uri, uri=True)) as con:
+        deadline = time.monotonic() + SQL_SECONDS
+        con.set_progress_handler(lambda: time.monotonic() >= deadline, 10000)
+        try:
+            con.execute("PRAGMA trusted_schema=OFF")
+            con.execute("PRAGMA query_only=ON")
+            tables = {
+                name
+                for _, name, kind, *_ in con.execute("PRAGMA main.table_list")
+                if kind == "table"
+            }
+            if not {"run", "invocation", "stack"} <= tables:
+                raise InvalidReceipt(
+                    "expected ordinary tables for run, invocation and stack"
+                )
+            yield con
+        except sqlite3.Error as exc:
+            if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
+                raise InvalidReceipt("SQLite query limit exceeded") from exc
+            raise
 
 
 def validate(path, meta, job, spec, result):
@@ -532,7 +551,7 @@ def private_snapshot(work, folder):
             with sidecar, (folder / (filename + suffix)).open("xb") as out:
                 shutil.copyfileobj(sidecar, out)
         with (
-            database(folder / filename) as db,
+            database(folder / filename, sealed=False) as db,
             closing(sqlite3.connect(snapshot)) as copy,
         ):
             db.backup(copy)
