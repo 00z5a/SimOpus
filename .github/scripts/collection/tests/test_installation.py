@@ -115,3 +115,13 @@ def test_reference_tables_cover_the_installed_commands_and_settings(monkeypatch)
     )
     variables.update("GITHUB_" + key.upper() for key in handler.ORIGIN)
     assert variables | set(site.DIRECT_ENV) | worker.ENGINE_ENV_VALUES.keys() <= names
+
+
+def test_site_instructions_require_images_before_scheduling():
+    from perfctl.containers import run_options
+
+    notes = (Path(__file__).resolve().parents[1] / "README.md").read_text()
+    site = notes.split("## Site settings\n")[1].split("\n## ")[0]
+    for role in ("collect", "verify"):
+        (policy,) = (arg for arg in run_options(role) if arg.startswith("--pull="))
+        assert f"`{policy}`" in site

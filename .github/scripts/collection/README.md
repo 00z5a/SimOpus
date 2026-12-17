@@ -130,6 +130,11 @@ that mounts the approved replicas read-only.
 
 ## Site settings
 
+Every node the site lists must already hold every approved image in the
+worker account's local runtime store. Collectors and verifiers use
+`--pull=never`. Check all eligible nodes before enabling a digest, including
+any host that can verify a recovered result.
+
 Link `current` to the release. Place `site.json` and a link to
 `current/collection-worker.sh` together in the site directory. For ROCm
 Slurm allocations link `allocated-devices` there to
