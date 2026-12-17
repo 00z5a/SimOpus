@@ -99,3 +99,65 @@ def test_failure_receipt_write_error_propagates(
     with pytest.raises(OSError, match="failure receipt unavailable"):
         site.work(aid)
     assert not marker.exists()
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        "stdout",
+        "snapshot.sqlite",
+        "perfdb.sqlite-wal",
+        "perfdb.sqlite-shm",
+        "perfdb.sqlite-journal",
+    ],
+)
+def test_worker_rejects_linked_collector_outputs(
+    allocation, tmp_path, monkeypatch, output
+):
+    _, site, aid = allocation
+    outside = tmp_path / "unrelated"
+    outside.write_text("unrelated data")
+
+    def collect(cmd, env, work, dest, direct):
+        (work / "stdout").write_text(
+            json.dumps(
+                {
+                    "status": "collection_complete",
+                    "invocation_id": 1,
+                    "runs": [{"run_id": 1, "status": "completed"}],
+                }
+            )
+        )
+        (work / output).unlink(missing_ok=True)
+        (work / output).symlink_to(outside)
+        return 0
+
+    monkeypatch.setattr(worker, "collect", collect)
+    with pytest.raises(OSError, match="invalid worker receipt"):
+        site.work(aid)
+    assert not (site.folder(aid) / "perfdb.sqlite").exists()
+    assert outside.read_text() == "unrelated data"
+
+
+@pytest.mark.parametrize("output", ["result.json", "snapshot.sqlite"])
+def test_recovery_rejects_linked_scratch_files(
+    allocation, tmp_path, monkeypatch, output
+):
+    intent, site, aid = allocation
+    folder = site.folder(aid)
+    work = Path(site.config["scratch"]) / aid
+    work.mkdir(parents=True)
+    outside = tmp_path / "unrelated"
+    outside.write_text("{}")
+    (work / output).symlink_to(outside)
+    if output == "snapshot.sqlite":
+        (folder / "transfer").write_text(json.dumps({"result": {"runs": []}}))
+    else:
+        (folder / "staged.json").write_text(json.dumps({"attempt": aid}))
+    monkeypatch.setattr(worker, "collect", lambda *args: pytest.fail("second launch"))
+    assert site.recover(intent)["state"] == "STAGED"
+    assert not (folder / "perfdb.sqlite").exists()
+    assert not (folder / "collected.json").exists()
+    assert not (folder / "copy.json").exists()
+    if output == "result.json":
+        assert not (folder / "transfer").exists()

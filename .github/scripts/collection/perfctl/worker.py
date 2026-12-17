@@ -139,6 +139,10 @@ def binding_verified(work):
 
 def database(path):
     require(path.is_file() and not path.is_symlink(), "expected a private SQLite file")
+    # SQLite may open sidecars even for a read-only handle. These can come
+    # from the writable scratch directory of the code under test.
+    for suffix in ("-wal", "-shm", "-journal"):
+        receipt_exists(path.with_name(path.name + suffix))
     con = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
     con.execute("PRAGMA trusted_schema=OFF")
     return closing(con)
@@ -594,7 +598,7 @@ def execute(
             result = record.get("result")
         if not receipt and collected.exists():
             result = read(collected)
-        if not result and not (work / "result.json").exists():
+        if not result and not receipt_exists(work / "result.json"):
             if (
                 resume_only
                 or transfer.exists()
@@ -676,6 +680,10 @@ def execute(
                     failure = fail(f"collector exit {code}, see site stderr")
                 save_stderr(work, dest)
                 return failure
+            # The container has exited, but it could replace its output files
+            # while it had the scratch mount. Only read regular files here.
+            if not receipt_exists(work / "stdout"):
+                return fail("missing CLI result")
             try:
                 with (work / "stdout").open("rb") as stream:
                     last = None
@@ -703,9 +711,11 @@ def execute(
                 # Preserve the report on surviving scratch if the durable
                 # store is temporarily unavailable. Never synthesize it later.
                 if receipt:
-                    publish(work / "collector.json", receipt)
+                    fallback = work / "collector.json"
                 else:
-                    publish(work / "result.json", result)
+                    fallback = work / "result.json"
+                receipt_exists(fallback)
+                publish(fallback, receipt or result)
                 raise
         result = result or read(work / "result.json")
         if not receipt and not transfer.exists():
@@ -713,8 +723,8 @@ def execute(
         if not path.exists():
             # SQLite backup includes any committed WAL pages after the CLI closes.
             snapshot = work / "snapshot.sqlite"
-            if not snapshot.exists():
-                if not (work / "perfdb.sqlite").is_file():
+            if not receipt_exists(snapshot):
+                if not receipt_exists(work / "perfdb.sqlite"):
                     return {"state": "STAGED", "reason": "missing measurement copy"}
                 with tempfile.TemporaryDirectory(dir=work) as tmp:
                     backup = Path(tmp) / "backup.sqlite"

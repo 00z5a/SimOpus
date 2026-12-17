@@ -426,7 +426,7 @@ class Site:
             or has_receipt(scratch / "result.json")
         ):
             # The CLI report may still be in allocation scratch when first
-            # observed. Fence that observation before reporting it to Git.
+            # observed. Fence that observation before replying to the daemon.
             # Later cleanup and a nonzero batch exit cannot undo CLI success.
             if not has_receipt(staged):
                 publish(staged, {"attempt": intent["attempt"]})
