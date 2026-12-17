@@ -639,16 +639,18 @@ def successful_report(result):
 
 def collector_receipt(dest, work, intent):
     """Recover only an explicit success report with its pre-collection proof."""
-    path = dest / "collector.json"
-    if not has_receipt(path):
-        path = work / "collector.json"
-        if not has_receipt(path):
-            require(
-                not has_receipt(dest / "models-verified.json"),
-                "missing verified collector receipt",
-            )
-            return None
-    record = receipt_json(path)
+    for path in (dest / "collector.json", work / "collector.json"):
+        try:
+            record = receipt_json(path)
+            break
+        except FileNotFoundError:
+            continue
+    else:
+        require(
+            not has_receipt(dest / "models-verified.json"),
+            "missing verified collector receipt",
+        )
+        return None
     require(
         isinstance(record, dict)
         and record.keys() == {"attempt", "bundle", "result", "model_proof"}
@@ -664,9 +666,13 @@ def collector_receipt(dest, work, intent):
         ),
         "invalid collector receipt",
     )
-    if has_receipt(dest / "models.json"):
+    try:
+        proof = receipt_json(dest / "models.json")
+    except FileNotFoundError:
+        pass
+    else:
         require(
-            record["model_proof"] == read(dest / "models.json"),
+            record["model_proof"] == proof,
             "collector proof differs from admission",
         )
     if path.parent == work:
@@ -768,10 +774,8 @@ def _execute(
     path = dest / "perfdb.sqlite"
     collected = dest / "collected.json"
     cache = Path(site["root"]) / "verified-models" if "root" in site else None
-    if resume_only:
-        if has_receipt(work / "collector.json") and not meta.get("models"):
-            raise InvalidReceipt("unexpected collector.json without model inputs")
-        has_receipt(work / "result.json")
+    if resume_only and not meta.get("models") and has_receipt(work / "collector.json"):
+        raise InvalidReceipt("unexpected collector.json without model inputs")
     try:
         receipt = collector_receipt(dest, work, intent) if meta.get("models") else None
     except ValueError as exc:
@@ -785,7 +789,15 @@ def _execute(
             result = record.get("result")
         if not receipt and collected.exists():
             result = read(collected)
-        if not result and not has_receipt(work / "result.json"):
+        if not result:
+            try:
+                result = receipt_json(work / "result.json")
+            except FileNotFoundError:
+                pass
+            else:
+                if not successful_report(result):
+                    raise InvalidReceipt("invalid collector report in result.json")
+        if not result:
             if (
                 resume_only
                 or transfer.exists()
@@ -885,11 +897,11 @@ def _execute(
                 return failure
             # The container has exited, but it could replace its output files
             # while it had the scratch mount. Only read regular files here.
-            if not has_receipt(work / "stdout"):
-                return fail("missing CLI result")
             try:
                 result = json.loads(report_line(work / "stdout"))
                 require(successful_report(result), "invalid CLI result")
+            except FileNotFoundError:
+                return fail("missing CLI result")
             except ValueError:
                 return fail("invalid CLI result", retryable=False)
             # The CLI succeeded. Fence scheduler failures before SQLite backup
@@ -913,13 +925,8 @@ def _execute(
                     fallback = work / "collector.json"
                 else:
                     fallback = work / "result.json"
-                has_receipt(fallback)
                 publish(fallback, receipt or result)
                 raise
-        if not result:
-            result = receipt_json(work / "result.json")
-            if not successful_report(result):
-                raise InvalidReceipt("invalid collector report in result.json")
         if not receipt and not transfer.exists():
             publish(transfer, {"result": result})
         if not path.exists():
