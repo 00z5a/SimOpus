@@ -1,15 +1,36 @@
-"""A site publishes a bundle only after it verifies the entire transfer."""
+"""Source resolution and atomic bundle transfer to a site."""
 
 import json
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
+from conftest import git
 from perfctl.common import digest
+from perfctl.revision import resolve
+
+
+def test_source_resolves_only_an_unambiguous_reachable_revision(lab):
+    cfg, site, rev, head, other = lab
+    src = Path(cfg["source"])
+    assert resolve(src, "v1")["revision"] == rev
+    assert resolve(src, rev)["ref"] == "refs/heads/main"
+    assert resolve(src, head, "dev")["tip"] != head
+    assert resolve(src, "dev")["revision"] == git(src, "rev-parse", "dev")
+    git(src, "tag", "dev")
+    for revision, ref in [
+        (other, "refs/heads/dev"),
+        ("dev", ""),
+        ("bad^", ""),
+        (head, "../dev"),
+        ("v1", "main"),
+    ]:
+        with pytest.raises((ValueError, subprocess.CalledProcessError)):
+            resolve(src, revision, ref)
 
 
 def test_bundle_install_is_atomic_over_ssh(lab, tmp_path, monkeypatch):
-    import subprocess
     import sys
 
     from conftest import executable

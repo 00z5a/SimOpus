@@ -318,3 +318,54 @@ def test_job_with_several_launches_runs_as_tasks_and_merges(direct, monkeypatch)
     for source in manifest["tasks"]:
         kept = daemon.paths.task("ops", source["task"])
         assert digest(kept) == source["digest"]
+
+
+def test_profile_build_survives_source_loss_and_refuses_changed_inputs(
+    direct, tmp_path
+):
+    """Admission keeps the selected tree. The builder still checks the approved recipe."""
+    import shutil
+
+    from perfctl.common import read
+    from perfctl.delivery import recipe_id
+    from simopus_collection_daemon.daemon import Daemon
+
+    daemon, site = direct
+    job = tmp_path / "gemm.yaml"
+    shutil.copyfile(GEMM, job)
+    settings = tmp_path / "builder.json"
+    builder = read(settings)
+    builder["profiles"] = {"auto": {"config": str(job)}}
+    settings.write_text(json.dumps(builder))
+    recipe = recipe_id(builder, "auto")
+    daemon.cfg["profiles"] = {"auto": {"sites": ["test"], "recipe": recipe}}
+    daemon.handler.submit(
+        dict(
+            request="auto",
+            input=dict(kind="profile", name="auto"),
+            simopus_revision="main",
+        )
+    )
+    fixed = daemon.store.get_request("auto")["resolved"]
+    pack = fixed["source_pack"]
+    upstream = Path(daemon.cfg["source"])
+    assert pack["tree"] == git(upstream, "rev-parse", "main^{tree}")
+    assert digest(daemon.paths.pack(pack["digest"])) == pack["digest"]
+    assert "package" not in fixed
+    assert not (Path(site["root"]) / "attempts").exists()
+    shutil.rmtree(upstream)
+    daemon.store.close()
+    restarted = Daemon(daemon.cfg)
+    job.write_text("changed")
+    restarted.round()
+    assert restarted.handler.status("auto")["status"] == "PLANNING"
+    assert "changed approved build inputs" in restarted.handler.status("auto")["detail"]
+    assert not (Path(site["root"]) / "attempts").exists()
+    shutil.copyfile(GEMM, job)
+    restarted.planning.clear()
+    restarted.round()
+    status = restarted.handler.status("auto")
+    assert status["status"] == "ACTIVE", status
+    bundle = Path(site["root"]) / "builds" / fixed["revision"] / "auto"
+    assert read(bundle / "bundle.json")["revision"] == fixed["revision"]
+    assert not (bundle / ".git").exists()

@@ -1,11 +1,10 @@
 """Hand tested code to an isolated environment and read only its answer.
 
 Building, planning and merging execute the SimOpus revision under test. None
-of that runs in the Daemon process. The administrator chooses the environment:
-a local command
-that drops credentials and network access, such as a sandbox or another
-account. The Daemon sends one header and files on standard input and receives
-one header and at most one file on standard output.
+of that runs in the Daemon process. The administrator supplies a local command
+that runs without credentials or network access. The Daemon sends one header
+and files on standard input and receives one header and at most one file on
+standard output.
 """
 
 import os

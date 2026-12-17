@@ -1,9 +1,8 @@
 """Delivery, the Client, maintenance and the scheduler database of the Daemon.
 
 A workflow job only ever talks to the Daemon through the Client and the local
-socket, so these tests use the real socket. Deliverables are
-built by the Aggregator (4.7, 9). Backups, migration and retention follow
-10.4, and the database conventions follow 5.5.
+socket, so these tests use the real socket. The Aggregator builds the
+deliverables. The tests also exercise backup, migration and retention.
 """
 
 import io

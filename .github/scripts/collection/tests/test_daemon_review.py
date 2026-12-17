@@ -1,8 +1,7 @@
-"""Interleavings and trust checks that the second review of the Daemon found.
+"""Concurrent operator actions and validation of site responses.
 
-An operator action lands in the middle of a site call here, or an answer that
-looks right carries the wrong content. Eight of these cases failed against the
-code as it stood before that review. The others pin neighbouring cases.
+An operator action can arrive in the middle of a site call. A reply with
+the expected shape can still carry the wrong content.
 """
 
 import json
