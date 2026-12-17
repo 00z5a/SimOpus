@@ -100,14 +100,18 @@ def resource_limits(settings, *, batch=False):
     ]
 
 
+CLEANUP_SECONDS = 60
+
+
 def sandbox(settings, role):
     """Example offline Docker command for isolation.builder and isolation.merger."""
+    require(settings.get("runtime", "docker") == "docker", "sandbox requires Docker")
     image = settings["image"]
     require(re.fullmatch(IMAGE, image), "pin image by digest")
     environment = Path(settings["environment"]).resolve(strict=True)
     release = Path(__file__).resolve().parents[1]
     timeout = int(os.environ["SIMOPUS_COLLECTION_TIMEOUT"])
-    require(timeout > 60, "allow time for container cleanup")
+    require(timeout > CLEANUP_SECONDS, "allow time for container cleanup")
     require(os.getuid() != 0, "run the sandbox as a non-root user")
     cmd = [
         "docker",
@@ -142,7 +146,7 @@ def sandbox(settings, role):
         image,
         "--signal",
         "KILL",
-        str(timeout - 60),
+        str(timeout - CLEANUP_SECONDS),
         "/builder/bin/python",
         "-IB",
         "/code/simopus-collection-daemon",

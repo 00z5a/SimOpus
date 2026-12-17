@@ -746,3 +746,36 @@ def test_task_of_a_site_that_left_the_settings_does_not_stop_dispatch(
     answered = daemon.handler.status("r1")
     assert (answered["status"], answered["detail"]) == ("ACTIVE", None)
     assert (task(daemon)["status"], task(daemon)["site"]) == ("QUEUED", "test")
+
+
+@pytest.mark.parametrize(
+    ("field", "bad"),
+    [
+        ("gpu", "gpu/other"),
+        ("gpu", "a" * 81),
+        ("gpu", ""),
+        ("framework_build", "-option"),
+        ("framework_build", "v1\nnext"),
+        ("framework_build", []),
+    ],
+)
+def test_plan_platform_uses_the_same_rules_as_explicit_options(station, field, bad):
+    start, site, *_ = station
+    daemon = start(
+        sites={"test": dict(site, features=["direct"])},
+        defaults=dict(gpu="mi355x", framework="1.0"),
+    )
+    platform = dict(gpu="mi355x", framework_build="1.0+test")
+    platform[field] = bad
+    source = dict(
+        kind="plan", name="plan.json", text=json.dumps(dict(platform=platform))
+    )
+    with pytest.raises(ValueError, match="invalid (gpu|framework)"):
+        daemon.handler.submit(dict(request="bad", input=source, simopus_revision="v1"))
+    assert daemon.handler.status()["requests"] == []
+
+
+@pytest.mark.parametrize("timeout", [0, 60, True, 90.5, "600", None])
+def test_invalid_sandbox_deadline_is_rejected_at_startup(station, timeout):
+    with pytest.raises(ValueError, match="isolation.timeout"):
+        station[0](isolation={"timeout": timeout})

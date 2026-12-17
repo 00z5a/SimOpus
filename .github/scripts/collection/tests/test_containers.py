@@ -240,3 +240,15 @@ def test_container_exit_124_before_deadline_is_a_collector_failure(lab, monkeypa
     monkeypatch.setattr(worker, "collect", lambda *args: 124)
     result = gate.work(intent["attempt"])
     assert result["retryable"] and "collector exit 124" in result["reason"]
+
+
+def test_docker_sandbox_refuses_a_podman_runtime(tmp_path, monkeypatch):
+    from perfctl import containers
+
+    monkeypatch.setenv("SIMOPUS_COLLECTION_TIMEOUT", "300")
+    monkeypatch.setattr(
+        subprocess, "run", lambda *a, **kw: pytest.fail("runtime launched")
+    )
+    settings = dict(image=IMAGE, environment=str(tmp_path), runtime="podman")
+    with pytest.raises(ValueError, match="Docker"):
+        containers.sandbox(settings, "builder")

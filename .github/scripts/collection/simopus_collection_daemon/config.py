@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 
 from perfctl.common import name, read, require
+from perfctl.containers import CLEANUP_SECONDS
 from perfctl.site import Client, check_site_options
 
 CONFIG = "/etc/simopus-collection-daemon/daemon.json"
@@ -112,6 +113,12 @@ def load(path):
             isolation.keys() <= {"builder", "merger", "timeout"},
             "unknown isolation setting",
         )
+        if "timeout" in isolation:
+            timeout = isolation["timeout"]
+            require(
+                type(timeout) is int and timeout > CLEANUP_SECONDS,
+                f"isolation.timeout must be an integer greater than {CLEANUP_SECONDS}",
+            )
         for entry in ("builder", "merger"):
             command = isolation.get(entry)
             require(
