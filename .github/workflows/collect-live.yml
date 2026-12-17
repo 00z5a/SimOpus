@@ -5,14 +5,20 @@ on:
 permissions:
   contents: read
 jobs:
-  measure:
-    uses: ./.github/workflows/collect.yml
+  submit:
+    runs-on: [collect-short]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Submit a single request for cancellation
+        run: |
+          set -euo pipefail
+          simopus-collection-daemon submit --request "cancel-$GITHUB_RUN_ID" \
+            --config .github/scripts/collection/gemm.yaml --simopus-revision 3dc99801416ea7bac69e749a719deec9dff40609 --simopus-ref ci/collection-daemon --retries 0
+  withdraw:
+    needs: submit
+    uses: ./.github/workflows/collect-cancel.yml
     with:
-      config: .github/scripts/collection/gemm.yaml
-      simopus_revision: '3dc99801416ea7bac69e749a719deec9dff40609'
-      simopus_ref: ci/collection-daemon
-      retries: '0'
-      site: cluster
-      gpu: mi355x
-      framework: 0.5.22.dev20261029+g1ab008f5b0
-      image: docker.io/lmsysorg/sglang-rocm@sha256:45607cdf504132c5c3529092ffbdbd65478013a97ae8fbef99dde6cf4cddd3a0
+      request: cancel-${{ github.run_id }}
