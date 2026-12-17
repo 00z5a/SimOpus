@@ -82,3 +82,32 @@ def test_verifier_times_out_and_caps_coverage_log(lab, monkeypatch):
             assert (
                 gate.folder(intent["attempt"]) / "coverage.log"
             ).read_bytes() == b"x" * 37 + b"end"
+
+
+@pytest.mark.parametrize("oversized_line", [False, True])
+def test_only_the_final_report_line_has_a_size_limit(lab, monkeypatch, oversized_line):
+    from conftest import staged
+    from perfctl.site import Site
+
+    gate = Site(lab[1])
+    intent = staged(lab)
+    gate.submit(intent)
+    collect = worker.collect
+
+    def verbose(cmd, env, work, dest, seconds):
+        code = collect(cmd, env, work, dest, seconds)
+        stdout = work / "stdout"
+        report = stdout.read_bytes()
+        with stdout.open("wb") as log:
+            log.seek(worker.MAX_INPUT + 512)
+            log.write(b" " if oversized_line else b"\n")
+            log.write(report)
+        return code
+
+    monkeypatch.setattr(worker, "collect", verbose)
+    result = gate.work(intent["attempt"])
+    if oversized_line:
+        assert result["state"] == "FAILED" and not result["retryable"]
+        assert "size limit" in result["reason"]
+    else:
+        assert result["state"] == "SEALED"

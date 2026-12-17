@@ -516,17 +516,31 @@ def collect(cmd, env, work, dest, seconds):
             return proc.returncode
 
 
+def log_tail(path, limit):
+    with open_regular(path) as source:
+        offset = max(0, os.fstat(source.fileno()).st_size - limit)
+        source.seek(offset)
+        return source.read(limit), offset
+
+
+def report_line(path):
+    # Include the delimiters on both sides so a truncated suffix cannot pass.
+    tail, offset = log_tail(path, MAX_INPUT + 2)
+    _, separator, line = tail.rstrip(b"\n").rpartition(b"\n")
+    if (offset and not separator) or len(line) > MAX_INPUT:
+        raise InvalidReceipt("stdout report exceeds size limit")
+    return line
+
+
 def save_stderr(work, dest):
     """Copy diagnostics only after recording failure."""
     try:
         target = dest / "stderr"
         if os.path.lexists(target):
             return
-        with open_regular(work / "stderr") as source:
-            size = os.fstat(source.fileno()).st_size
-            if size:
-                source.seek(max(0, size - LOG_LIMIT))
-                publish(target, io.BytesIO(source.read(LOG_LIMIT)))
+        tail, _ = log_tail(work / "stderr", LOG_LIMIT)
+        if tail:
+            publish(target, io.BytesIO(tail))
     except (OSError, ValueError):
         # Missing or conflicting diagnostics must never change the retry policy.
         pass
@@ -840,9 +854,7 @@ def _execute(
             if not has_receipt(work / "stdout"):
                 return fail("missing CLI result")
             try:
-                result = json.loads(
-                    receipt_bytes(work / "stdout").rstrip(b"\n").rpartition(b"\n")[2]
-                )
+                result = json.loads(report_line(work / "stdout"))
                 require(successful_report(result), "invalid CLI result")
             except ValueError:
                 return fail("invalid CLI result")
