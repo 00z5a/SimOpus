@@ -153,7 +153,16 @@ def binding_verified(work):
         return False
 
 
-SQL_SECONDS = 30
+SQL_SECONDS = 300
+
+
+class DatabaseTimeout(TimeoutError):
+    """Keep the original bytes for a later verification pass."""
+
+
+def sql_deadline(size):
+    # Allow a slow scan on shared storage, with extra time per full 8 MiB.
+    return time.monotonic() + SQL_SECONDS + size // (8 << 20)
 
 
 @contextmanager
@@ -162,7 +171,8 @@ def database(path, *, sealed=True):
     require(has_receipt(path), "missing SQLite database")
     uri = path.resolve().as_uri() + "?mode=ro" + ("&immutable=1" if sealed else "")
     with closing(sqlite3.connect(uri, uri=True)) as con:
-        deadline = time.monotonic() + SQL_SECONDS
+        deadline = sql_deadline(path.stat().st_size)
+        con.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 64 << 20)
         con.set_progress_handler(lambda: time.monotonic() >= deadline, 10000)
         try:
             con.execute("PRAGMA trusted_schema=OFF")
@@ -176,10 +186,15 @@ def database(path, *, sealed=True):
                 raise InvalidReceipt(
                     "expected ordinary tables for run, invocation and stack"
                 )
+            for table in ("run", "invocation", "stack"):
+                if any(
+                    row[-1] for row in con.execute(f"PRAGMA main.table_xinfo({table})")
+                ):
+                    raise InvalidReceipt(f"hidden or generated column in {table}")
             yield con
         except sqlite3.Error as exc:
             if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
-                raise InvalidReceipt("SQLite query limit exceeded") from exc
+                raise DatabaseTimeout("SQLite query limit exceeded") from exc
             raise
 
 
@@ -599,7 +614,13 @@ def private_snapshot(work, folder):
             database(folder / filename, sealed=False) as db,
             closing(sqlite3.connect(snapshot)) as copy,
         ):
-            db.backup(copy)
+            deadline = sql_deadline(MAX_DATABASE - remaining)
+
+            def progress(*_):
+                if time.monotonic() >= deadline:
+                    raise DatabaseTimeout("SQLite backup limit exceeded")
+
+            db.backup(copy, pages=256, progress=progress)
         return snapshot
     return None
 
@@ -682,6 +703,8 @@ def execute(root, scratch, dest, intent, **options):
         return _execute(root, scratch, dest, intent, **options)
     except InvalidReceipt as exc:
         reason = str(exc)
+    except DatabaseTimeout as exc:
+        return {"state": "STAGED", "reason": str(exc)}
     except (sqlite3.Error, MemoryError) as exc:
         code = getattr(exc, "sqlite_errorcode", None)
         if code is None or code & 255 in STORAGE_ERRORS:
